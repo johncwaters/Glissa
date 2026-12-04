@@ -9,7 +9,7 @@ import { isMainModule, runCommandLine } from './command-line.mjs'
 import { readJsonFile, writeJsonFileAtomically } from './json-file.mjs'
 import { logEvent } from './log.mjs'
 import { isModuleEnabled, readGlissaConfig, resolveGlissaConfigDirectory } from './glissa-config.mjs'
-import { formatLocalTimestamp, resolveOperatorTimeZone } from './operator-time-zone.mjs'
+import { formatLocalTimestamp, getLocalDateAndMinutes, resolveOperatorTimeZone } from './operator-time-zone.mjs'
 import { getProfileDirectory } from './profile.mjs'
 import { resolveGlissaDataDirectory, resolveRepositoryPath } from './repository-path.mjs'
 
@@ -30,6 +30,7 @@ const connectorRestartCooldownHours = 6
 const socketProbeTimeoutMs = 500
 const cliErrorKindsOnlyTheOperatorOrAResetCanFix = new Set(['rate_limit', 'authentication_failed', 'oauth_org_not_allowed', 'account_on_hold', 'verification_required', 'billing_error', 'cloud_credential_error'])
 const holdWithoutResetMs = 3_600_000
+const freshSessionMinutesAfterMidnight = 3 * 60 + 14
 const promptsByMode = {
   hello: 'First start: follow the First start rule.',
   morning: '/glissa:daily-brief morning ',
@@ -85,6 +86,14 @@ function parsePositiveSeconds(value, variableName) {
   const seconds = Number(value)
   if (!Number.isFinite(seconds) || seconds <= 0) throw new Error(`${variableName} must be a positive number`)
   return seconds
+}
+
+export function isFreshSessionDue({ launchedAt, now, timeZone }) {
+  const launch = getLocalDateAndMinutes(launchedAt, timeZone)
+  const current = getLocalDateAndMinutes(now, timeZone)
+  if (current.minutesAfterMidnight < freshSessionMinutesAfterMidnight) return false
+  if (launch.calendarDate < current.calendarDate) return true
+  return launch.minutesAfterMidnight < freshSessionMinutesAfterMidnight
 }
 
 export function resolveGlissaDirectories(environment) {
@@ -384,7 +393,8 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
   let requestedExitCode = null
   let requestedExitReason = null
   let isStopping = false
-  let isRestartAwaitingIdle = false
+  let restartAwaitingIdleReason = null
+  let hasLoggedFreshSessionCheckFailure = false
   let isTurnOpen = false
   let latestRejectedResetMs = null
   let turnFailure = null
@@ -452,10 +462,10 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
   }
 
   function finishStoppingWhenIdle() {
-    if (!isStopping && !isRestartAwaitingIdle) return
+    if (!isStopping && restartAwaitingIdleReason === null) return
     if (requestedExitCode !== null) return
     if (isTurnOpen || modeInFlight !== null || dispatchedModesAwaitingStart.length > 0) return
-    requestExit(0, isStopping ? null : 'connector access lost')
+    requestExit(0, isStopping ? null : restartAwaitingIdleReason)
   }
 
   function terminate() {
@@ -469,14 +479,18 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
   process.once('SIGTERM', terminate)
 
   function handleConnectorAccessLost() {
-    if (isStopping || isRestartAwaitingIdle || requestedExitCode !== null) return
+    if (isStopping || restartAwaitingIdleReason !== null || requestedExitCode !== null) return
     const lastRestartAtMs = Date.parse(serveState.lastConnectorRestartAt ?? '')
     const isInCooldown = Date.now() - lastRestartAtMs < connectorRestartCooldownHours * 3_600_000
     logEvent('serve', 'connector_access_lost', { restarted: !isInCooldown })
     if (isInCooldown) return
     serveState.lastConnectorRestartAt = new Date().toISOString()
     queueStateWrite()
-    isRestartAwaitingIdle = true
+    restartWhenIdle('connector access lost')
+  }
+
+  function restartWhenIdle(reason) {
+    restartAwaitingIdleReason = reason
     finishStoppingWhenIdle()
   }
 
@@ -538,6 +552,14 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
     }
     if (cliErrorKindsOnlyTheOperatorOrAResetCanFix.has(failure.errorKind)) holdAfterRefusedTurn(failure)
     latestRejectedResetMs = null
+  }
+
+  function restartWhenFreshSessionDue() {
+    if (isStopping || restartAwaitingIdleReason !== null || requestedExitCode !== null) return
+    const now = new Date()
+    const timeZone = resolveOperatorTimeZone({ profileDirectory: getProfileDirectory(environment), now })
+    if (!isFreshSessionDue({ launchedAt: new Date(launchedAtMs), now, timeZone })) return
+    restartWhenIdle('fresh session')
   }
 
   logEvent('serve', 'launch')
@@ -797,6 +819,12 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
       isPollerReady = true
       requestChannelEnable()
       requestMcpStatus()
+      try {
+        restartWhenFreshSessionDue()
+      } catch (error) {
+        if (!hasLoggedFreshSessionCheckFailure) logEvent('serve', 'fresh_session_check_failed', { reason: String(error?.message ?? 'unknown') })
+        hasLoggedFreshSessionCheckFailure = true
+      }
       await sendFirstStartHello().catch(() => requestExit(1, 'first start failed'))
       return
     }

@@ -48,11 +48,14 @@ function readStatedTimeZoneLines(profileDirectory) {
     .filter(Boolean))
 }
 
+const warnedInvalidHomeTimeZones = new Set()
+
 function readHomeTimeZone() {
   const configuredHomeTimeZone = process.env.GLISSA_HOME_TIME_ZONE
   if (!configuredHomeTimeZone) return 'UTC'
   if (isValidTimeZone(configuredHomeTimeZone)) return configuredHomeTimeZone
-  process.stderr.write(`operator-time-zone: GLISSA_HOME_TIME_ZONE ${JSON.stringify(configuredHomeTimeZone)} is not a valid IANA zone; using UTC\n`)
+  if (!warnedInvalidHomeTimeZones.has(configuredHomeTimeZone)) process.stderr.write(`operator-time-zone: GLISSA_HOME_TIME_ZONE ${JSON.stringify(configuredHomeTimeZone)} is not a valid IANA zone; using UTC\n`)
+  warnedInvalidHomeTimeZones.add(configuredHomeTimeZone)
   return 'UTC'
 }
 
