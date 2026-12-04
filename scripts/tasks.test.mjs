@@ -454,6 +454,29 @@ test('prune removes done tasks older than the retention period', async () => {
   })
 })
 
+test('stale lists undated and reminded-overdue tasks unseen for five days until checked stamps them', async () => {
+  await withTemporaryLedger(async (taskFilePath) => {
+    const now = new Date()
+    const daysAgo = (dayCount) => new Date(now.getTime() - dayCount * 86_400_000).toISOString()
+    const openTask = (id, fields) => ({ id, title: id, kind: 'todo', status: 'open', due: null, createdAt: daysAgo(10), notifiedAt: null, ...fields })
+    await writeFile(taskFilePath, JSON.stringify({ tasks: [
+      openTask('undated'),
+      openTask('remindedLongAgo', { kind: 'reminder', due: daysAgo(7), notifiedAt: daysAgo(7) }),
+      openTask('remindedRecently', { kind: 'reminder', due: daysAgo(2), notifiedAt: daysAgo(2) }),
+      openTask('dueNotYetReminded', { due: daysAgo(6) }),
+      openTask('dueLater', { due: new Date(now.getTime() + 86_400_000).toISOString() }),
+      openTask('addedRecently', { createdAt: daysAgo(1) }),
+      openTask('buyList', { kind: 'buy' }),
+      openTask('closed', { status: 'done' }),
+    ] }))
+    const readStaleTaskIds = async () => JSON.parse((await collectTaskCommandOutput(taskFilePath, ['stale'])).outputLines[0]).map((task) => task.id)
+    assert.deepEqual(await readStaleTaskIds(), ['remindedLongAgo', 'undated'])
+    await collectTaskCommandOutput(taskFilePath, ['checked', 'undated'])
+    assert.deepEqual(await readStaleTaskIds(), ['remindedLongAgo'])
+    assert.equal((await readTasks(taskFilePath)).find((task) => task.id === 'undated').notifiedAt, null)
+  })
+})
+
 test('concurrent add processes keep every task in a parsable ledger', async () => {
   await withTemporaryLedger(async (taskFilePath) => {
     for (let roundIndex = 0; roundIndex < 10; roundIndex += 1) {

@@ -7,7 +7,7 @@ import { getProfileDirectory } from './profile.mjs'
 import { resolveDataPath } from './repository-path.mjs'
 
 const taskKinds = new Set(['reminder', 'follow-up', 'todo', 'buy', 'hunt'])
-const taskFields = ['id', 'title', 'kind', 'status', 'due', 'source', 'notes', 'createdAt', 'updatedAt', 'notifiedAt', 'doneAt', 'every', 'until', 'seen']
+const taskFields = ['id', 'title', 'kind', 'status', 'due', 'source', 'notes', 'createdAt', 'updatedAt', 'notifiedAt', 'checkedInAt', 'doneAt', 'every', 'until', 'seen']
 const taskInputFields = new Set(['title', 'kind', 'due', 'source', 'notes', 'every', 'until'])
 const nullableTaskInputFields = new Set(['due', 'source', 'notes'])
 const standardInputFlagName = '--stdin'
@@ -15,6 +15,8 @@ const doneTaskRetentionDays = 30
 const huntLifetimeDays = 30
 const minimumHuntIntervalHours = 6
 const maxSeenUrlsPerHunt = 200
+const checkInAfterDays = 5
+const checkInTaskKinds = new Set(['todo', 'reminder', 'follow-up'])
 
 export function parseRelativeTime(when, now = new Date()) {
   const relativeTimeMatch = /^\+(\d+)([mhd])$/.exec(when)
@@ -250,26 +252,26 @@ function findMarkableTask(tasks, taskId) {
   return { task }
 }
 
-async function markTasksNotified(argumentsToParse, taskFilePath, writeError) {
+async function stampTasks(commandName, stampFieldName, argumentsToParse, taskFilePath, writeError) {
   if (argumentsToParse.length === 0) throw new Error('Task id is required')
-  return withJsonFileLock(taskFilePath, () => markTasksNotifiedInLedger(argumentsToParse, taskFilePath, writeError))
+  return withJsonFileLock(taskFilePath, () => stampTasksInLedger(commandName, stampFieldName, argumentsToParse, taskFilePath, writeError))
 }
 
-async function markTasksNotifiedInLedger(argumentsToParse, taskFilePath, writeError) {
+async function stampTasksInLedger(commandName, stampFieldName, argumentsToParse, taskFilePath, writeError) {
   const ledger = await readLedger(taskFilePath)
-  const notifiedAt = new Date().toISOString()
+  const stampedAt = new Date().toISOString()
   let markedTaskCount = 0
   argumentsToParse.forEach((taskId) => {
     const { task, skipReason } = findMarkableTask(ledger.tasks, taskId)
     if (skipReason) {
-      writeError(`mark: skipped ${taskId} (${skipReason})`)
+      writeError(`${commandName}: skipped ${taskId} (${skipReason})`)
       return
     }
-    task.notifiedAt = notifiedAt
-    task.updatedAt = notifiedAt
+    task[stampFieldName] = stampedAt
+    task.updatedAt = stampedAt
     markedTaskCount += 1
   })
-  if (markedTaskCount === 0) throw new Error('mark: no task was marked')
+  if (markedTaskCount === 0) throw new Error(`${commandName}: no task was marked`)
   await writeJsonFileAtomically(taskFilePath, ledger)
 }
 
@@ -348,6 +350,21 @@ export async function getDueTasks(taskFilePath = getTaskFilePath(), now = new Da
   return sortTasks(ledger.tasks.filter((task) => task.status === 'open' && task.due && !task.notifiedAt && new Date(task.due) <= now))
 }
 
+function isAwaitingCheckIn(task, now) {
+  if (task.status !== 'open' || !checkInTaskKinds.has(task.kind)) return false
+  const isUndated = !task.due
+  const wasDueAndReminded = Boolean(task.due && task.notifiedAt && new Date(task.due) <= now)
+  if (!isUndated && !wasDueAndReminded) return false
+  const lastShownTime = Math.max(...[task.createdAt, task.notifiedAt, task.checkedInAt].filter(Boolean).map((time) => new Date(time).getTime()))
+  return now.getTime() - lastShownTime >= checkInAfterDays * 86_400_000
+}
+
+async function listTasksAwaitingCheckIn(argumentsToParse, taskFilePath, writeOutput, now) {
+  if (argumentsToParse.length !== 0) throw new Error('stale takes no arguments')
+  const ledger = await readLedger(taskFilePath)
+  writeOutput(JSON.stringify(sortTasks(ledger.tasks.filter((task) => isAwaitingCheckIn(task, now)))))
+}
+
 async function listDueTasks(argumentsToParse, taskFilePath, writeOutput, now, timeZone) {
   const flags = parseFlags(argumentsToParse, new Set(['--json', '--quiet']))
   const dueTasks = await getDueTasks(taskFilePath, now)
@@ -382,7 +399,9 @@ export async function runTaskCommand(commandArguments, { taskFilePath = getTaskF
   if (command === 'show') return showTask(argumentsToParse, taskFilePath, writeOutput)
   if (command === 'done' && argumentsToParse[0] === standardInputFlagName) return completeTasksFromStandardInput(argumentsToParse, taskFilePath, writeError, readStandardInput)
   if (command === 'done') return completeTasks(argumentsToParse, taskFilePath)
-  if (command === 'mark') return markTasksNotified(argumentsToParse, taskFilePath, writeError)
+  if (command === 'mark') return stampTasks('mark', 'notifiedAt', argumentsToParse, taskFilePath, writeError)
+  if (command === 'checked') return stampTasks('checked', 'checkedInAt', argumentsToParse, taskFilePath, writeError)
+  if (command === 'stale') return listTasksAwaitingCheckIn(argumentsToParse, taskFilePath, writeOutput, now)
   if (command === 'snooze') return snoozeTask(argumentsToParse, taskFilePath)
   if (command === 'recheck') return recheckTask(argumentsToParse, taskFilePath, writeOutput, writeError, readStandardInput)
   if (command === 'due') return listDueTasks(argumentsToParse, taskFilePath, writeOutput, now, timeZone)
