@@ -236,6 +236,23 @@ test('add --stdin stores undated tasks whether due is omitted or null', async ()
   })
 })
 
+test('add --stdin reports an open task of the same kind and title, and for follow-ups the same thread, instead of storing a duplicate', async () => {
+  await withTemporaryLedger(async (taskFilePath) => {
+    const firstResult = await addTaskFromStandardInput(taskFilePath, { title: 'Look into GPU rendering', kind: 'reminder', due: '+1d' })
+    const repeatResult = await addTaskFromStandardInput(taskFilePath, { title: '  look into  GPU rendering ', kind: 'reminder', due: '+2d' })
+    const todoResult = await addTaskFromStandardInput(taskFilePath, { title: 'Look into GPU rendering', kind: 'todo' })
+    const followUpOnOneThread = { title: 'Reply to Morgan re "Invoice"', kind: 'follow-up', due: '+2d', source: 'thread-one' }
+    await addTaskFromStandardInput(taskFilePath, followUpOnOneThread)
+    await addTaskFromStandardInput(taskFilePath, { ...followUpOnOneThread, source: 'thread-two' })
+    const repeatFollowUpResult = await addTaskFromStandardInput(taskFilePath, followUpOnOneThread)
+    assert.equal(repeatResult.exitCode, 0)
+    assert.match(repeatResult.stdout, new RegExp(`^already open  ${readTaskIdFromAddOutput(firstResult.stdout)}  reminder`))
+    assert.equal(todoResult.exitCode, 0)
+    assert.match(repeatFollowUpResult.stdout, /^already open /)
+    assert.deepEqual((await readTasks(taskFilePath)).map((task) => task.source ?? task.kind), ['reminder', 'todo', 'thread-one', 'thread-two'])
+  })
+})
+
 test('hunt input requires a cadence of at least six hours and keeps non-hunt tasks unchanged', async () => {
   await withTemporaryLedger(async (taskFilePath) => {
     const invalidInputs = [

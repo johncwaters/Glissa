@@ -149,8 +149,23 @@ function buildTaskFromInput({ title, kind, due, source, notes, every, until }) {
   return { ...task, every, until: endDate.toISOString(), seen: [] }
 }
 
+function normalizeTaskTitle(title) {
+  return title.trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+function findOpenDuplicateTask(tasks, newTask) {
+  const newTaskTitle = normalizeTaskTitle(newTask.title)
+  const isKeyedBySource = newTask.kind === 'follow-up'
+  return tasks.find((task) => task.status === 'open' && task.kind === newTask.kind && normalizeTaskTitle(task.title) === newTaskTitle && (!isKeyedBySource || task.source === newTask.source))
+}
+
 async function appendTask(newTask, taskFilePath, writeOutput, now, timeZone) {
   const ledger = await readLedger(taskFilePath)
+  const openDuplicateTask = findOpenDuplicateTask(ledger.tasks, newTask)
+  if (openDuplicateTask) {
+    writeOutput(`already open  ${formatTask(openDuplicateTask, now, timeZone)}`)
+    return
+  }
   const task = { id: createTaskId(ledger.tasks), ...newTask }
   ledger.tasks.push(task)
   await writeJsonFileAtomically(taskFilePath, ledger)
