@@ -285,12 +285,15 @@ function readLastReplyTextBeforeNewestMessage(newestMessageSentAtMs) {
   }
 }
 
+const deniedCallIsFinal =
+  'This denial is final: report it to the operator, take only a route this reason names, and never reissue the call reworded to get the same effect.';
+
 function writeDeny(reason) {
   process.stdout.write(JSON.stringify({
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
       permissionDecision: 'deny',
-      permissionDecisionReason: reason
+      permissionDecisionReason: `${reason} ${deniedCallIsFinal}`
     }
   }));
 }

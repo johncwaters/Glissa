@@ -2643,7 +2643,10 @@ test('the hook denies unparseable stdin', async () => {
   const { stdoutText } = await runGuardHook('not json');
   const { hookSpecificOutput } = JSON.parse(stdoutText);
   assert.equal(hookSpecificOutput.permissionDecision, 'deny');
-  assert.equal(hookSpecificOutput.permissionDecisionReason, 'Write policy denies unreadable hook payload.');
+  assert.equal(
+    hookSpecificOutput.permissionDecisionReason,
+    'Write policy denies unreadable hook payload. This denial is final: report it to the operator, take only a route this reason names, and never reissue the call reworded to get the same effect.'
+  );
 });
 
 test('the hook loads its module graph, exits 0, and denies a payload missing tool_name', async () => {
@@ -2922,7 +2925,7 @@ test('a denied label creation logs the tool level reason without the label name'
   assert.doesNotMatch(logLine, new RegExp(operatorLabelName));
   assert.equal(
     JSON.parse(stdoutText).hookSpecificOutput.permissionDecisionReason,
-    `Write policy denies mcp__claude_ai_Gmail__create_label: label id ${operatorLabelName} is not writable.`
+    `Write policy denies mcp__claude_ai_Gmail__create_label: label id ${operatorLabelName} is not writable. This denial is final: report it to the operator, take only a route this reason names, and never reissue the call reworded to get the same effect.`
   );
 });
 
