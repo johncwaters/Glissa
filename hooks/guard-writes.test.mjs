@@ -4115,6 +4115,24 @@ test('denies a memory command the guard cannot read before it runs', () => {
   }
 });
 
+test('allows a brief read of memory beside a realpath of a plain path', () => {
+  for (const commandText of [
+    'S="$(realpath scripts)"; node "$S/operator-time-zone.mjs"; ls memory/profile memory/context 2>&1 | head -4',
+    'node "$(readlink -f scripts/operator-time-zone.mjs)" && ls memory/profile memory/context'
+  ]) {
+    assertBashMemoryCommandAllowed(commandText);
+  }
+});
+
+test('denies inline code and unknown substitutions on a line that names memory', () => {
+  const briefReadBesideInlineCode =
+    'ls memory/profile; node scripts/tasks.mjs list --all --json | node -e \'const t=JSON.parse(require("fs").readFileSync(0));for(const x of t)console.log(x.id)\'';
+  for (const commandText of [briefReadBesideInlineCode, 'S="$(realpath memory)"; cp /tmp/a.md "$S/a.md"', 'S="$(cat /tmp/dir)"; ls memory/']) {
+    assertBashMemoryWriteDenied(commandText);
+  }
+  assert.match(decideBashMemoryCommand(briefReadBesideInlineCode).reason, /read memory\/ with Read or in a Bash command of its own/);
+});
+
 test('denies writers fed memory paths through xargs and find', () => {
   for (const commandText of ['ls memory | xargs rm', 'find memory -name x -delete', 'find . -name "*.md" -exec rm {} +', 'cat memory/a.md; rm memory/b.md']) {
     assertBashMemoryWriteDenied(commandText);

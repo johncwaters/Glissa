@@ -2379,6 +2379,7 @@ const unzipReadOnlyFlags = new Set(['-l', '-t', '-p', '-v', '-Z', '-c']);
 const unzipDirectoryFlags = ['-d'];
 const workingDirectoryOperand = '.';
 const knownShellCommandSubstitutionPattern = /\$\(\s*pwd\s*\)|`\s*pwd\s*`/g;
+const pathPrintingSubstitutionPattern = /\$\(\s*(?:realpath|readlink\s+-f)\s+([A-Za-z0-9_./][A-Za-z0-9_./-]*)\s*\)/g;
 const shellVariableReferencePattern = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g;
 const leadingHomeTildePattern = /^~(?=\/|$)/;
 const inPlaceEditorBasenames = new Set(['sed', 'perl']);
@@ -2875,6 +2876,12 @@ function evaluatesUnreadableCode({ basename, argumentWords }) {
   return operandWords.length === 0 || operandWords[0] === standardInputOperand;
 }
 
+function readPathPrintingSubstitutionsAsPaths(commandText) {
+  return commandText.replace(pathPrintingSubstitutionPattern, (substitutionText, printedPath) =>
+    printedPath.startsWith('/') ? printedPath : `$PWD/${printedPath}`
+  );
+}
+
 function mentionsMemory(commandText, memoryScope) {
   if (memoryPathMentionPattern.test(commandText)) return true;
   return commandText.includes(memoryScope.memoryRoot);
@@ -2961,7 +2968,7 @@ function readScopedSimpleCommands(simpleCommands, commandLineScope) {
 }
 
 function decideBashLeavesMemoryAlone(toolName, rawCommandText, enclosingScope) {
-  const commandText = rawCommandText.replace(knownShellCommandSubstitutionPattern, '$PWD');
+  const commandText = readPathPrintingSubstitutionsAsPaths(rawCommandText.replace(knownShellCommandSubstitutionPattern, '$PWD'));
   const parsedCommandLine = splitSimpleShellCommands(commandText);
   if (parsedCommandLine === null) {
     if (!mentionsMemory(commandText, enclosingScope)) return { allow: true };
@@ -2988,7 +2995,9 @@ function decideBashLeavesMemoryAlone(toolName, rawCommandText, enclosingScope) {
   if (shellStringDecision !== undefined) return shellStringDecision;
   const isUnreadable = hasSubstitution || scopedSimpleCommands.some(({ runBasenamesWithArguments }) => runBasenamesWithArguments.some(evaluatesUnreadableCode));
   if (!isUnreadable || !mentionsMemory(commandText, commandLineScope)) return { allow: true };
-  return denyBashMemoryWrite(toolName, 'a command the guard cannot read before it runs');
+  return denyWithReason(
+    `Write policy denies ${toolName}: a command the guard cannot read before it runs shares a line with memory/; read memory/ with Read or in a Bash command of its own, apart from inline code and command substitutions, and ${useWriteOrEditForMemory}.`
+  );
 }
 
 function readMemoryScope(context) {
