@@ -1,17 +1,20 @@
 import assert from 'node:assert/strict'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, utimes, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import test, { after } from 'node:test'
 import { runDispatch as dispatchCommand } from './dispatch.mjs'
 import { readLoggedEvents } from './file-test-helpers.mjs'
-import { setTestEnvironment, withTemporaryDirectory } from './fixture-test-helpers.mjs'
+import { createTemporaryDirectoryRemovedAfterTest, setTestEnvironment, withTemporaryDirectory } from './fixture-test-helpers.mjs'
 import { captureTestCommand } from './process-test-helpers.mjs'
 import { closeServer, listenOnUnixSocket, waitForCondition, withServeFixture } from './serve-test-helpers.mjs'
 
-const restoreHomeTimeZone = setTestEnvironment({ GLISSA_HOME_TIME_ZONE: 'America/Chicago' })
-after(restoreHomeTimeZone)
+const restoreTestEnvironment = setTestEnvironment({
+  GLISSA_HOME_TIME_ZONE: 'America/Chicago',
+  GLISSA_CONFIG_DIR: join(createTemporaryDirectoryRemovedAfterTest('glissa-dispatch-config-'), 'absent'),
+})
+after(restoreTestEnvironment)
 
 const dispatchScriptPath = fileURLToPath(new URL('./dispatch.mjs', import.meta.url))
 
@@ -103,6 +106,69 @@ test('tasks with a due task dispatches as before', async () => {
     assert.equal(dispatchResult.exitCode, 0)
     await waitForCondition(() => capturedTokenText === 'tasks\n', 'the dispatched task mode line')
     await closeServer(server)
+  })
+})
+
+test('a watch tick wakes the session only for new mail or a situation file behind the task ledger, and advances only accounts whose search came back empty', async () => {
+  await withTemporaryDirectory('glissa-dispatch-', async (temporaryDirectory) => {
+    const socketPath = join(temporaryDirectory, 'dispatch.sock')
+    const watchStateFilePath = join(temporaryDirectory, 'watch-state.json')
+    const mailSearchCommandPath = join(temporaryDirectory, 'mail-search.sh')
+    const taskFilePath = join(temporaryDirectory, 'tasks.json')
+    const situationFilePath = join(temporaryDirectory, 'context', 'situation.md')
+    await mkdir(join(temporaryDirectory, 'context'))
+    await writeFile(taskFilePath, JSON.stringify({ tasks: [] }))
+    await utimes(taskFilePath, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000))
+    await writeFile(situationFilePath, '')
+    const config = JSON.parse(await readFile(new URL('../config.example.json', import.meta.url), 'utf8'))
+    await writeFile(join(temporaryDirectory, 'config.json'), JSON.stringify(config))
+    const cursorCheckedAt = '2026-01-01T00:00:00.000Z'
+    const writeWatchState = () => writeFile(watchStateFilePath, JSON.stringify({ accounts: { personal: { checkedAt: cursorCheckedAt }, 'side-project': { checkedAt: cursorCheckedAt } } }))
+    const writeMailSearchAnswers = (answerByAccount) => writeFile(mailSearchCommandPath, `#!/bin/sh\ncase "$2" in\n${Object.entries(answerByAccount).map(([account, answer]) => `  ${account}) ${answer} ;;\n`).join('')}esac\n`, { mode: 0o755 })
+    const readCheckedAtByAccount = async () => Object.fromEntries(Object.entries(JSON.parse(await readFile(watchStateFilePath, 'utf8')).accounts).map(([account, { checkedAt }]) => [account, checkedAt]))
+    let connectionCount = 0
+    const server = createServer((connection) => {
+      connectionCount += 1
+      connection.on('data', () => connection.end('accepted\n'))
+    })
+    await listenOnUnixSocket(server, socketPath)
+    const dispatchWatch = () => captureTestCommand(process.execPath, [dispatchScriptPath, 'watch'], {
+      env: {
+        ...process.env, GLISSA_CONFIG_DIR: temporaryDirectory, GLISSA_RUNTIME_DIR: temporaryDirectory, GLISSA_LOG_FILE: join(temporaryDirectory, 'glissa.jsonl'),
+        GLISSA_WATCH_STATE_FILE: watchStateFilePath, GLISSA_MAIL_SEARCH_COMMAND: mailSearchCommandPath,
+        GLISSA_DATA_DIR: temporaryDirectory, GLISSA_TASKS_FILE: taskFilePath,
+      },
+    })
+    try {
+      await writeWatchState()
+      await writeMailSearchAnswers({ personal: "echo '[]'", 'side-project': "echo '[]'" })
+      assert.equal((await dispatchWatch()).exitCode, 0)
+      assert.equal(connectionCount, 0)
+      const idleCheckedAtByAccount = await readCheckedAtByAccount()
+      assert.ok(Object.values(idleCheckedAtByAccount).every((checkedAt) => checkedAt > cursorCheckedAt))
+
+      await writeWatchState()
+      await writeMailSearchAnswers({ personal: "echo '[]'", 'side-project': "echo '[{\"id\":\"thread\"}]'" })
+      assert.equal((await dispatchWatch()).exitCode, 0)
+      assert.equal(connectionCount, 1)
+      const newMailCheckedAtByAccount = await readCheckedAtByAccount()
+      assert.ok(newMailCheckedAtByAccount.personal > cursorCheckedAt)
+      assert.equal(newMailCheckedAtByAccount['side-project'], cursorCheckedAt)
+
+      await writeWatchState()
+      await writeMailSearchAnswers({ personal: "echo '[]'", 'side-project': 'exit 4' })
+      assert.equal((await dispatchWatch()).exitCode, 0)
+      assert.equal(connectionCount, 1)
+      assert.equal((await readCheckedAtByAccount())['side-project'], cursorCheckedAt)
+      assert.ok((await readLoggedEvents(join(temporaryDirectory, 'glissa.jsonl'))).some(({ event, account }) => event === 'watch_check_failed' && account === 'side-project'))
+
+      await writeMailSearchAnswers({ personal: "echo '[]'", 'side-project': "echo '[]'" })
+      await writeFile(taskFilePath, JSON.stringify({ tasks: [] }))
+      assert.equal((await dispatchWatch()).exitCode, 0)
+      assert.equal(connectionCount, 2)
+    } finally {
+      await closeServer(server)
+    }
   })
 })
 

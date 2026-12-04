@@ -1,11 +1,16 @@
+import { execFile } from 'node:child_process'
+import { stat } from 'node:fs/promises'
 import { createConnection } from 'node:net'
+import { promisify } from 'node:util'
 import { isMainModule, runCommandLine } from './command-line.mjs'
 import { getChangelogFilePath, getContentFilePath, isChangelogPostDue } from './content.mjs'
 import { isModuleEnabled, readGlissaConfig, resolveGlissaConfigFilePath } from './glissa-config.mjs'
 import { logEvent } from './log.mjs'
 import { eveningBriefWindow, getLocalDateAndMinutes, morningBriefWindow, resolveOperatorTimeZone } from './operator-time-zone.mjs'
 import { getProfileDirectory } from './profile.mjs'
+import { resolveDataPath, resolveRepositoryPath } from './repository-path.mjs'
 import { getDueTasks, getTaskFilePath } from './tasks.mjs'
+import { getWatchStateFilePath, readWatchState, runWatchCommand } from './watch.mjs'
 import {
   acceptedDispatchAnswer,
   alreadyQueuedDispatchAnswer,
@@ -35,10 +40,83 @@ async function wasBriefDispatchedOnLocalDate({ mode, localCalendarDate, profileD
   return getLocalDateAndMinutes(lastDispatchTime, timeZoneAtLastDispatch).calendarDate === localCalendarDate
 }
 
+const executeFile = promisify(execFile)
+const mailSearchTimeoutMs = 60_000
+const situationMaximumAgeMs = 86_400_000
+
+async function readModifiedTimeMs(filePath) {
+  try {
+    return (await stat(filePath)).mtimeMs
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null
+    throw error
+  }
+}
+
+async function isSituationPruningDue({ environment, now }) {
+  const situationModifiedTimeMs = await readModifiedTimeMs(resolveDataPath(environment, 'context', 'situation.md'))
+  if (situationModifiedTimeMs === null) return true
+  if (now.getTime() - situationModifiedTimeMs > situationMaximumAgeMs) return true
+  const taskLedgerModifiedTimeMs = await readModifiedTimeMs(getTaskFilePath(environment))
+  return taskLedgerModifiedTimeMs !== null && taskLedgerModifiedTimeMs > situationModifiedTimeMs
+}
+
+async function hasMailAfterCursor({ accountAlias, afterEpochSeconds, environment }) {
+  const mailSearchCommand = environment.GLISSA_MAIL_SEARCH_COMMAND || resolveRepositoryPath('scripts', 'gog-calendar.sh')
+  const { stdout } = await executeFile(mailSearchCommand, [
+    '--account', accountAlias, '--readonly', '--enable-commands-exact', 'gmail.search', '--no-input',
+    'gmail', 'search', `after:${afterEpochSeconds}`, '--max', '1', '--json', '--results-only',
+  ], { env: environment, timeout: mailSearchTimeoutMs })
+  const threads = JSON.parse(stdout)
+  if (!Array.isArray(threads)) throw new Error('mail search output is not a list')
+  return threads.length > 0
+}
+
+async function advanceWatchCursorWithoutNewMail({ accountAlias, checkedAt, environment }) {
+  const exitCode = await runWatchCommand(['advance', '--stdin'], {
+    watchStateFilePath: getWatchStateFilePath(environment),
+    readStandardInput: async () => JSON.stringify({ account: accountAlias, checkedAt }),
+  })
+  if (exitCode !== 0) throw new Error(`watch advance exited ${exitCode}`)
+}
+
+async function hasWatchWorkForSession({ environment, now }) {
+  let accountAliases
+  let watchState
+  try {
+    accountAliases = readGlissaConfig(resolveGlissaConfigFilePath(environment)).accounts.map(({ alias }) => alias)
+    watchState = await readWatchState(getWatchStateFilePath(environment))
+  } catch {
+    return true
+  }
+  if (accountAliases.some((accountAlias) => !Object.hasOwn(watchState.accounts, accountAlias))) return true
+  const checkedAt = now.toISOString()
+  let hasNewMail = false
+  for (const accountAlias of accountAliases) {
+    const afterEpochSeconds = Math.floor(new Date(watchState.accounts[accountAlias].checkedAt).getTime() / 1_000)
+    try {
+      if (await hasMailAfterCursor({ accountAlias, afterEpochSeconds, environment })) {
+        hasNewMail = true
+        continue
+      }
+      await advanceWatchCursorWithoutNewMail({ accountAlias, checkedAt, environment })
+    } catch (error) {
+      logEvent('dispatch', 'watch_check_failed', { account: accountAlias, reason: String(error?.code ?? error?.message ?? 'unknown') })
+    }
+  }
+  if (hasNewMail) return true
+  try {
+    return await isSituationPruningDue({ environment, now })
+  } catch {
+    return true
+  }
+}
+
 export async function runDispatch(commandArguments, { environment = process.env, now = new Date(), profileDirectory = getProfileDirectory(environment) } = {}) {
   const [mode] = commandArguments
   if (!mode) return 2
   if (mode === 'tasks' && (await getDueTasks(getTaskFilePath(environment))).length === 0) return 0
+  if (mode === 'watch' && !(await hasWatchWorkForSession({ environment, now }))) return 0
   if (mode === 'changelog') {
     let config = null
     try {
