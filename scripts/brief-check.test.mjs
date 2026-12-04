@@ -103,6 +103,33 @@ test('exempts evening briefs from repeated ahead item checks', async () => {
   })
 })
 
+test('rejects a decision asked in any sent morning brief of the past six days, in any part, unless it is due today or tomorrow', async () => {
+  await withTemporaryDirectory('glissa-brief-', async (temporaryDirectory) => {
+    await writeFile(join(temporaryDirectory, '2026-11-25.md'), briefFile({ date: '2026-11-25', parts: [
+      'Decisions:',
+      '[low] Wed Dec 23 (28d) RSVP to the family visit invite.',
+      '[medium] Fri Nov 27 Keep the X post at 9am MT.',
+    ] }))
+    await writeFile(join(temporaryDirectory, '2026-11-27.md'), briefFile({ date: '2026-11-27', parts: ['Ahead:', 'Mon Dec 7 Pack the demo laptop.'] }))
+    const checkedBriefPath = join(temporaryDirectory, '2026-11-28.md')
+    await writeFile(checkedBriefPath, briefFile({ date: '2026-11-28', parts: [
+      'Decisions:',
+      '[low] Wed Dec 23 (25d) RSVP to the family visit invite.',
+      '[medium] Fri Nov 27 Keep the X post at 9am MT.',
+      '[high] Sun Nov 29 Renew the parking permit.',
+      'Ahead:',
+      'Fri Nov 27 Keep the X post at 9am MT.',
+    ] }))
+    const errorLines = []
+    assert.equal(await runBriefCheck([checkedBriefPath], { writeError: (line) => errorLines.push(line) }), briefViolationsExitCode)
+    assert.deepEqual(errorLines, [
+      '5: Decisions item repeats 2026-11-25.md: [low] Wed Dec 23 (25d) RSVP to the family visit invite.',
+      '7: Decisions item repeats 2026-11-25.md: [medium] Fri Nov 27 Keep the X post at 9am MT.',
+      '13: Decisions item repeats 2026-11-25.md: Fri Nov 27 Keep the X post at 9am MT.',
+    ])
+  })
+})
+
 test('rejects an item about picking seats on a spelled-out carrier', () => {
   const parts = ['Ahead:', 'Tue Sept 15 Pick seats on Example Air 202.']
   assert.match(firstReason(briefFile({ parts })), /Airline seat selection never earns a brief item/)
