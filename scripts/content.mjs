@@ -17,7 +17,7 @@ const editableTextFields = new Set(['copy', 'threadFollowUps', 'openingLine', 'a
 const optionalTextFields = ['url', 'bufferPostId', 'publishedAt', 'fallback', 'threadFollowUps', 'sourceCopy', 'sourceThreadFollowUps', 'rewrittenAt']
 const postTextFields = ['pillar', 'openingLine', 'copy', 'format', 'assetBrief', 'altText', 'followUp', 'evidenceToCheck', 'experiment', ...optionalTextFields]
 const metricNames = ['impressions', 'membersReached', 'reactions', 'comments', 'reposts', 'saves', 'sends', 'profileViews', 'follows', 'linkClicks', 'usefulConversations']
-const metricWindows = [{ name: '72h', ageMs: 72 * 3_600_000 }, { name: '7d', ageMs: 7 * 86_400_000 }]
+const metricWindows = [{ name: '72h', ageMs: 72 * 3_600_000, latestAgeMs: 98 * 3_600_000 }, { name: '7d', ageMs: 7 * 86_400_000, latestAgeMs: 10 * 86_400_000 }]
 const platforms = ['linkedin', 'x']
 const playbookFields = new Set(['area', 'decision', 'howToUse', 'evidence'])
 const chatShorthandPattern = /\b(?:lol|lmao|rofl|tbh|imo|imho|idk|ngl|fwiw|smh|xd)\b|(?<![\w:])[:;]-?[()DPp/|](?![\w/])|<3|\p{Extended_Pictographic}/iu
@@ -394,6 +394,28 @@ async function detachPost(argumentsToParse, contentFilePath, now, writeOutput) {
   })
 }
 
+function getPostAgeMs(post, now) {
+  return post.publishedAt ? now.getTime() - Date.parse(post.publishedAt) : null
+}
+
+function isReadingInWindow(post, { ageMs, latestAgeMs }, now) {
+  const postAgeMs = getPostAgeMs(post, now)
+  return postAgeMs !== null && postAgeMs >= ageMs && postAgeMs <= latestAgeMs
+}
+
+function assertReadingsFitWindows(post, settings, now) {
+  const setsWindowReading = settings.some(({ path }) => /^metrics\.(72h|7d)\./.test(path))
+  if (setsWindowReading && settings.some(({ path }) => path === 'publishedAt')) throw new Error('Set publishedAt and window metrics in separate calls, so a reading is checked against the recorded publication time')
+  for (const { path } of settings) {
+    const [rootName, windowName] = path.split('.')
+    const metricWindow = rootName === 'metrics' && metricWindows.find(({ name }) => name === windowName)
+    if (!metricWindow || isReadingInWindow(post, metricWindow, now)) continue
+    const postAgeMs = getPostAgeMs(post, now)
+    const postAge = postAgeMs === null ? 'has no publishedAt' : `is ${Math.floor(postAgeMs / 3_600_000)}h old`
+    throw new Error(`Reading does not fit ${post.id} metrics.${windowName}: the post ${postAge}, and a ${windowName} count is read from ${metricWindow.ageMs / 3_600_000}h to ${metricWindow.latestAgeMs / 3_600_000}h after publication; leave it unset`)
+  }
+}
+
 function applySetting(post, { path, value }) {
   const pathParts = path.split('.')
   if (pathParts[0] !== 'metrics') {
@@ -425,6 +447,7 @@ async function setPost(argumentsToParse, contentFilePath, now, readStandardInput
       post.sourceCopy = post.copy
       post.sourceThreadFollowUps = post.threadFollowUps
     }
+    assertReadingsFitWindows(post, settings, now)
     settings.forEach((setting) => applySetting(post, setting))
     if (isRewrite) post.rewrittenAt = now.toISOString()
     if (settings.some(({ path, value }) => path === 'status' && value === 'published') && !post.publishedAt) post.publishedAt = now.toISOString()
@@ -435,7 +458,7 @@ async function setPost(argumentsToParse, contentFilePath, now, readStandardInput
 function listDueMetrics(argumentsToParse, ledger, now, writeOutput) {
   const flags = parseFlags(argumentsToParse, new Set(['--json']))
   const dueWindows = ledger.posts.filter((post) => !post.offPlan && post.status === 'published' && post.publishedAt).flatMap((post) => metricWindows
-    .filter(({ name, ageMs }) => now.getTime() >= Date.parse(post.publishedAt) + ageMs && !Object.hasOwn(post.metrics[name] || {}, 'impressions'))
+    .filter((metricWindow) => isReadingInWindow(post, metricWindow, now) && !Object.hasOwn(post.metrics[metricWindow.name] || {}, 'impressions'))
     .map(({ name }) => ({ ...post, window: name })))
   if (flags.has('--json')) writeOutput(JSON.stringify(dueWindows))
   if (!flags.has('--json')) dueWindows.forEach((post) => writeOutput(`${post.id}  ${post.platform}  ${post.window}  published ${formatLocalTimestamp(post.publishedAt, ledger.timeZone)}`))

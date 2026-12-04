@@ -239,7 +239,7 @@ test('detach refuses missing source copy, off-plan posts, and unpublished posts 
 
 test('scoreboard and due-metrics exclude off-plan posts while markdown lists them separately', async () => {
   await withTemporaryLedger(async (contentFilePath) => {
-    const publishedAt = '2026-10-01T12:00:00.000Z'
+    const publishedAt = '2026-10-10T12:00:00.000Z'
     await initializeLedger(contentFilePath, createLedger([
       ...Array.from({ length: 8 }, (_, index) => createPost({ id: `L${String(index + 1).padStart(2, '0')}`, status: 'published', publishedAt, metrics: { '7d': { impressions: (index + 1) * 10 } } })),
       createPost({ id: 'LO01', offPlan: true, status: 'published', publishedAt, metrics: { '7d': { impressions: 9999 } } }),
@@ -439,8 +439,8 @@ test('set updates every allowed scalar and metric path and normalizes publicatio
     await initializeLedger(contentFilePath)
     await collectContentCommandOutput(contentFilePath, ['set', 'L01', 'status=queued', 'assetReady=yes', 'factsVerified=false', 'url=https://example.com/post?a=b', 'bufferPostId=buffer-1', 'publishedAt=2026-10-13T09:15:00-06:00', 'metrics.amplified=yes'])
     const metricNames = ['impressions', 'membersReached', 'reactions', 'comments', 'reposts', 'saves', 'sends', 'profileViews', 'follows', 'linkClicks', 'usefulConversations']
-    for (const windowName of ['72h', '7d']) {
-      await collectContentCommandOutput(contentFilePath, ['set', 'L01', ...metricNames.map((name, index) => `metrics.${windowName}.${name}=${index}`)])
+    for (const [windowName, readingTime] of [['72h', '2026-10-16T16:00Z'], ['7d', '2026-10-21T00:00Z']]) {
+      await collectContentCommandOutput(contentFilePath, ['set', 'L01', ...metricNames.map((name, index) => `metrics.${windowName}.${name}=${index}`)], '', new Date(readingTime))
     }
     const post = await readPost(contentFilePath)
     assert.equal(post.status, 'queued')
@@ -610,16 +610,16 @@ test('a stored plan without rewrite fields still loads and lists', async () => {
 
 test('concurrent set commands preserve independent updates under the ledger lock', async () => {
   await withTemporaryLedger(async (contentFilePath) => {
-    await initializeLedger(contentFilePath)
+    await initializeLedger(contentFilePath, createLedger([createPost({ status: 'published', publishedAt: '2026-10-01T00:00:00.000Z' })]))
     await Promise.all([
-      collectContentCommandOutput(contentFilePath, ['set', 'L01', 'metrics.72h.impressions=10']),
-      collectContentCommandOutput(contentFilePath, ['set', 'L01', 'metrics.7d.impressions=20']),
+      collectContentCommandOutput(contentFilePath, ['set', 'L01', 'metrics.72h.impressions=10'], '', new Date('2026-10-04T12:00Z')),
+      collectContentCommandOutput(contentFilePath, ['set', 'L01', 'metrics.7d.impressions=20'], '', new Date('2026-10-09T00:00Z')),
     ])
     assert.deepEqual((await readPost(contentFilePath)).metrics, { '72h': { impressions: 10 }, '7d': { impressions: 20 } })
   })
 })
 
-test('due-metrics includes each missing window at its exact threshold and respects zero impressions', async () => {
+test('due-metrics lists each window only while a reading fits it, and set refuses a reading outside it', async () => {
   await withTemporaryLedger(async (contentFilePath) => {
     const publishedAt = '2026-10-09T21:30:00.000Z'
     await initializeLedger(contentFilePath, createLedger([
@@ -632,20 +632,30 @@ test('due-metrics includes each missing window at its exact threshold and respec
     assert.equal(beforeThreshold.exitCode, nothingToDoExitCode)
     const firstWindow = await collectContentCommandOutput(contentFilePath, ['due-metrics', '--json'], '', new Date('2026-10-12T21:30Z'))
     assert.deepEqual(readOutputJson(firstWindow).map(({ id, window }) => ({ id, window })), [{ id: 'L01', window: '72h' }])
-    const bothWindows = await collectContentCommandOutput(contentFilePath, ['due-metrics', '--json'], '', new Date('2026-10-16T21:30Z'))
-    assert.deepEqual(readOutputJson(bothWindows).map(({ id, window }) => ({ id, window })), [{ id: 'L01', window: '72h' }, { id: 'L01', window: '7d' }])
+    const lastFirstWindowReading = await collectContentCommandOutput(contentFilePath, ['due-metrics', '--json'], '', new Date('2026-10-13T21:30Z'))
+    assert.deepEqual(readOutputJson(lastFirstWindowReading).map(({ id, window }) => ({ id, window })), [{ id: 'L01', window: '72h' }])
+    const secondWindowOnly = await collectContentCommandOutput(contentFilePath, ['due-metrics', '--json'], '', new Date('2026-10-16T21:30Z'))
+    assert.deepEqual(readOutputJson(secondWindowOnly).map(({ id, window }) => ({ id, window })), [{ id: 'L01', window: '7d' }])
     const textOutput = await collectContentCommandOutput(contentFilePath, ['due-metrics'], '', new Date('2026-10-16T21:30Z'))
-    assert.equal(textOutput.outputLines[1], 'L01  linkedin  7d  published Fri Oct 9 3:30pm')
-    await collectContentCommandOutput(contentFilePath, ['set', 'L01', 'metrics.72h.impressions=0'])
+    assert.equal(textOutput.outputLines[0], 'L01  linkedin  7d  published Fri Oct 9 3:30pm')
+    const ledgerBeforeLateReading = await readFile(contentFilePath, 'utf8')
+    await assert.rejects(collectContentCommandOutput(contentFilePath, ['set', 'L01', 'metrics.72h.impressions=900'], '', new Date('2026-10-16T21:30Z')), /Reading does not fit L01 metrics\.72h: the post is 168h old/)
+    await assert.rejects(collectContentCommandOutput(contentFilePath, ['set', 'L01', 'metrics.7d.impressions=900'], '', new Date('2026-10-26T21:30Z')), /Reading does not fit L01 metrics\.7d/)
+    await assert.rejects(collectContentCommandOutput(contentFilePath, ['set', 'L04', 'metrics.7d.impressions=900'], '', new Date('2026-10-16T21:30Z')), /L04 metrics\.7d: the post has no publishedAt/)
+    await assert.rejects(collectContentCommandOutput(contentFilePath, ['set', 'L01', 'publishedAt=2026-10-13T21:30Z', 'metrics.72h.impressions=900'], '', new Date('2026-10-16T21:30Z')), /separate calls/)
+    assert.equal(await readFile(contentFilePath, 'utf8'), ledgerBeforeLateReading)
+    const pastEveryWindow = await collectContentCommandOutput(contentFilePath, ['due-metrics', '--json'], '', new Date('2026-10-19T21:31Z'))
+    assert.equal(pastEveryWindow.exitCode, nothingToDoExitCode)
+    await collectContentCommandOutput(contentFilePath, ['set', 'L01', 'metrics.7d.impressions=0'], '', new Date('2026-10-16T21:30Z'))
     const remainingWindows = await collectContentCommandOutput(contentFilePath, ['due-metrics', '--json'], '', new Date('2026-10-16T21:30Z'))
-    assert.deepEqual(readOutputJson(remainingWindows).map((post) => post.window), ['7d'])
+    assert.equal(remainingWindows.exitCode, nothingToDoExitCode)
   })
 })
 
 test('scoreboard suppresses medians below eight and computes even and odd medians at maturity', async () => {
   await withTemporaryLedger(async (contentFilePath) => {
     const posts = Array.from({ length: 7 }, (_, index) => createPost({ id: `L0${index + 1}`, status: 'published', metrics: { '7d': { impressions: index * 10 } } }))
-    posts.push(createPost({ id: 'L08', status: 'published' }), createPost({ id: 'L09', status: 'published' }), createPost({ id: 'X01', platform: 'x', status: 'queued' }))
+    posts.push(createPost({ id: 'L08', status: 'published', publishedAt: '2026-10-06T12:00:00.000Z' }), createPost({ id: 'L09', status: 'published', publishedAt: '2026-10-06T12:00:00.000Z' }), createPost({ id: 'X01', platform: 'x', status: 'queued' }))
     await initializeLedger(contentFilePath, createLedger(posts))
     const initialScoreboard = readOutputJson(await collectContentCommandOutput(contentFilePath, ['scoreboard', '--json']))
     assert.deepEqual(initialScoreboard.linkedin, { publishedCount: 9, matureCount: 7, median: null })
