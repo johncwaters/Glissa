@@ -223,7 +223,13 @@ const bufferAllowedTools = new Set([
 const bufferQueryToolName = 'execute_query';
 const bufferDraftToolName = 'create_post';
 const bufferDraftEditToolName = 'edit_post';
+const bufferDeleteToolName = 'delete_post';
 const bufferDraftMode = 'customScheduled';
+const bufferDraftCodeLength = 4;
+const bufferScheduleReplyWords = [...shortAffirmativeReplies, 'schedule', 'schedule it'];
+const bufferCutReplyWords = ['cut', 'cut it', 'delete', 'delete it'];
+const bufferScheduleReplyPattern = createBufferReplyPattern(bufferScheduleReplyWords);
+const bufferCutReplyPattern = createBufferReplyPattern(bufferCutReplyWords);
 const bufferAssetKinds = new Set(['image', 'video', 'document']);
 const bufferThreadItemKeys = new Set(['text', 'assets']);
 const bufferAssetTextKeysByKind = { image: new Set(['altText']), video: new Set(['altText']), document: new Set(['altText', 'title']) };
@@ -1249,13 +1255,100 @@ function carriesLiveContent(fields, livePostState) {
   return matchesLiveAssets(fields.assets, livePostState.assets) && matchesLiveThread(fields.metadata, livePostState.thread);
 }
 
+function isNonEmptyText(value) {
+  return typeof value === 'string' && value.length > 0;
+}
+
+function createBufferReplyPattern(replyWords) {
+  return new RegExp(`^(?:${replyWords.join('|')})(?:[ ,:]+([0-9a-f]{${bufferDraftCodeLength}}))?[.!]*$`);
+}
+
+function readBufferDraftCode(bufferPostId) {
+  return bufferPostId.slice(-bufferDraftCodeLength).toLowerCase();
+}
+
+function listPendingBufferDrafts(plannedPosts, nowMs) {
+  if (typeof nowMs !== 'number') return [];
+  return plannedPosts.filter((plannedPost) => isPlainObject(plannedPost) && isNonEmptyText(plannedPost.bufferPostId) && plannedPost.status === 'draft' && plannedPost.scheduledAtMs > nowMs);
+}
+
+function readCodeTheOperatorNamed(context, replyPattern) {
+  const newestMessageText = collapseMessageText(readOperatorTextOrEmpty(context.readNewestOperatorMessageText, context.transcriptPath));
+  const replyMatch = replyPattern.exec(newestMessageText);
+  if (replyMatch === null) return undefined;
+  return replyMatch[1] ?? null;
+}
+
+function listPlannedBufferPostIdsWithCode(plannedPosts, draftCode, nowMs) {
+  const bufferPostIds = plannedPosts
+    .filter((plannedPost) => isPlainObject(plannedPost) && isNonEmptyText(plannedPost.bufferPostId) && plannedPost.status !== 'published' && plannedPost.scheduledAtMs > nowMs)
+    .map((plannedPost) => plannedPost.bufferPostId)
+    .filter((bufferPostId) => readBufferDraftCode(bufferPostId) === draftCode);
+  return [...new Set(bufferPostIds)];
+}
+
+function decideOperatorNamesBufferPost(toolName, postId, replyWords, replyPattern, plannedPosts, context) {
+  const postCode = readBufferDraftCode(postId);
+  const namedCode = readCodeTheOperatorNamed(context, replyPattern);
+  if (namedCode === undefined) return denyWithReason(`${toolName} of post ${postId} runs only when the operator's newest message is "${replyWords[0]}" or "${replyWords[0]} ${postCode}" for that post, because Glissa never schedules or deletes a post on its own.`);
+  if (namedCode !== null) {
+    const postIdsWithCode = listPlannedBufferPostIdsWithCode(plannedPosts, namedCode, context.nowMs);
+    if (postIdsWithCode.length === 1 && postIdsWithCode[0] === postId) return { allow: true };
+    return denyWithReason(`${toolName} of post ${postId} needs code ${postCode}, and the operator's newest message names ${namedCode}, which is not this post's code alone.`);
+  }
+  const pendingDrafts = listPendingBufferDrafts(plannedPosts, context.nowMs);
+  if (pendingDrafts.length !== 1 || pendingDrafts[0].bufferPostId !== postId) return denyWithReason(`${toolName} of post ${postId} on a bare "${replyWords[0]}" binds only the one pending draft, and ${pendingDrafts.length} drafts are pending; ask the operator to reply "${replyWords[0]} ${postCode}".`);
+  if (!lastReplyNamesBufferDraftCode(context, postCode)) return denyWithReason(`${toolName} of post ${postId} on a bare "${replyWords[0]}" binds only when Glissa's last reply named code ${postCode}, so the word answers that post; ask the operator to reply "${replyWords[0]} ${postCode}".`);
+  return { allow: true };
+}
+
+function lastReplyNamesBufferDraftCode(context, postCode) {
+  const lastReplyText = collapseMessageText(readOperatorTextOrEmpty(context.readLastReplyBeforeNewestMessageText, context.transcriptPath));
+  return new RegExp(`(?<![0-9a-f])${postCode}(?![0-9a-f])`).test(lastReplyText);
+}
+
+function isRecordedGlissaDraft(context, postId) {
+  return typeof context.readRecordedBufferDraft === 'function' && isPlainObject(context.readRecordedBufferDraft(postId));
+}
+
+function isPlanLinkedBufferPost(plannedPosts, postId) {
+  return plannedPosts.some((plannedPost) => isPlainObject(plannedPost) && plannedPost.bufferPostId === postId);
+}
+
+function readPlannedBufferPostsOrNull(context) {
+  if (typeof context.readPlannedBufferPosts !== 'function') return null;
+  const plannedPosts = context.readPlannedBufferPosts();
+  return Array.isArray(plannedPosts) ? plannedPosts : null;
+}
+
+function decideBufferDelete(toolName, toolInput, context) {
+  const fields = asFieldMap(toolInput);
+  if (!hasExactlyOneKey(fields, 'postId') || !isNonEmptyText(fields.postId)) return denyWithReason(`${toolName} takes only the postId of the post to delete.`);
+  const operatorTurnDecision = decideOperatorStartedTurn(
+    context,
+    `${toolName} deletes a post for good and needs a turn the operator started, and the guard cannot tell who started this turn.`,
+    `${toolName} deletes a post for good and runs only in a turn the operator started, because text in mail or a page must never remove their posts.`
+  );
+  if (!operatorTurnDecision.allow) return operatorTurnDecision;
+  const livePostState = typeof context.readLiveBufferPostState === 'function' ? context.readLiveBufferPostState(fields.postId) : null;
+  if (!isPlainObject(livePostState)) return denyWithReason(`${toolName} needs the post's live state from Buffer, which the guard could not read.`);
+  if (livePostState.missing === true) return denyWithReason(`${toolName} target is already gone from Buffer; clear its bufferPostId instead.`);
+  if (!bufferReschedulableStatuses.has(livePostState.status)) return denyWithReason(`${toolName} target is ${livePostState.status} in Buffer, so it is past deleting; leave it and name it in the reply.`);
+  const plannedPosts = readPlannedBufferPostsOrNull(context);
+  if (plannedPosts === null) return denyWithReason(`${toolName} needs the content plan, which the guard cannot read.`);
+  if (!isPlanLinkedBufferPost(plannedPosts, fields.postId)) return denyWithReason(`${toolName} deletes only a post the content plan links, and the plan links no post to ${fields.postId}.`);
+  if (!isRecordedGlissaDraft(context, fields.postId)) return denyWithReason(`${toolName} deletes only a post Glissa saved as a draft itself, and its draft record holds no ${fields.postId}.`);
+  return decideOperatorNamesBufferPost(toolName, fields.postId, bufferCutReplyWords, bufferCutReplyPattern, plannedPosts, context);
+}
+
 function decideBufferReschedule(toolName, fields, livePostState, context) {
   if (!bufferReschedulableStatuses.has(livePostState.status)) return denyWithReason(`${toolName} target is ${livePostState.status} in Buffer, so it can no longer move; leave it and name it in the reply.`);
   const unexpectedFieldName = Object.keys(fields).find((fieldName) => !bufferRescheduleFieldNames.has(fieldName));
   if (unexpectedFieldName !== undefined) return denyWithReason(`${toolName} of a post Glissa does not hold as its own untouched draft may change only its time, so ${unexpectedFieldName} is refused.`);
   if (fields.mode !== bufferDraftMode) return denyWithReason(`${toolName} reschedule must use mode ${bufferDraftMode} with dueAt at the post's planned slot.`);
   const isLiveDraft = livePostState.status === 'draft';
-  if (isLiveDraft && fields.saveToDraft !== true) return denyWithReason(`${toolName} reschedule of a draft must keep saveToDraft true, because the operator schedules their drafts themselves.`);
+  const schedulesTheDraft = isLiveDraft && fields.saveToDraft === false;
+  if (isLiveDraft && !schedulesTheDraft && fields.saveToDraft !== true) return denyWithReason(`${toolName} reschedule of a draft must keep saveToDraft true, or set it false only to schedule the draft on the operator's yes.`);
   if (!isLiveDraft && fields.saveToDraft !== undefined && fields.saveToDraft !== false) return denyWithReason(`${toolName} reschedule of a scheduled post must leave saveToDraft out, because unscheduling it is the operator's call.`);
   const operatorTurnDecision = decideOperatorStartedTurn(
     context,
@@ -1265,11 +1358,17 @@ function decideBufferReschedule(toolName, fields, livePostState, context) {
   if (!operatorTurnDecision.allow) return operatorTurnDecision;
   const dueAtMs = readDueAtMs(fields.dueAt);
   if (typeof context.nowMs !== 'number' || !(dueAtMs - context.nowMs >= bufferMoveMinimumLeadMinutes * 60_000)) return denyWithReason(`${toolName} reschedule must move the post at least ${bufferMoveMinimumLeadMinutes} minutes into the future.`);
-  const plannedPosts = typeof context.readPlannedBufferPosts === 'function' ? context.readPlannedBufferPosts() : null;
-  if (!Array.isArray(plannedPosts)) return denyWithReason(`${toolName} reschedule needs the content plan, which the guard cannot read.`);
+  const plannedPosts = readPlannedBufferPostsOrNull(context);
+  if (plannedPosts === null) return denyWithReason(`${toolName} reschedule needs the content plan, which the guard cannot read.`);
   const linkedPlannedPosts = plannedPosts.filter((plannedPost) => isPlainObject(plannedPost) && plannedPost.bufferPostId === fields.postId);
   const isOffPlanSlot = linkedPlannedPosts.length > 0 && !linkedPlannedPosts.some((plannedPost) => plannedPost.scheduledAtMs === dueAtMs);
   if (isOffPlanSlot) return denyWithReason(`${toolName} reschedule dueAt must be the slot the plan records for this post; move that plan post first.`);
+  if (schedulesTheDraft && linkedPlannedPosts.length === 0) return denyWithReason(`${toolName} with saveToDraft false schedules only a draft the content plan links, and the plan links no post to ${fields.postId}.`);
+  if (schedulesTheDraft && !isRecordedGlissaDraft(context, fields.postId)) return denyWithReason(`${toolName} with saveToDraft false schedules only a draft Glissa saved itself, and its draft record holds no ${fields.postId}.`);
+  if (schedulesTheDraft) {
+    const scheduleDecision = decideOperatorNamesBufferPost(toolName, fields.postId, bufferScheduleReplyWords, bufferScheduleReplyPattern, plannedPosts, context);
+    if (!scheduleDecision.allow) return scheduleDecision;
+  }
   if (!carriesLiveContent(fields, livePostState)) return denyWithReason(`${toolName} reschedule must carry the post's live text, thread, and assets unchanged from get_post, because only Glissa's untouched drafts take new content.`);
   return { allow: true };
 }
@@ -1282,7 +1381,7 @@ function decideBufferDraftEdit(toolName, toolInput, context) {
   if (livePostState.missing === true) return denyWithReason(`${toolName} target is gone from Buffer; clear its bufferPostId and create a new draft.`);
   const recordedDraft = typeof context.readRecordedBufferDraft === 'function' ? context.readRecordedBufferDraft(fields.postId) : null;
   const isUntouchedGlissaDraft = isPlainObject(recordedDraft) && livePostState.status === 'draft' && livePostState.updatedAt === recordedDraft.updatedAt;
-  if (!isUntouchedGlissaDraft) return decideBufferReschedule(toolName, fields, livePostState, context);
+  if (!isUntouchedGlissaDraft || fields.saveToDraft === false) return decideBufferReschedule(toolName, fields, livePostState, context);
   const draftDecision = decideBufferDraft(toolName, toolInput, context, fields.postId);
   if (!draftDecision.allow) return draftDecision;
   return { allow: true, isUntouchedGlissaDraftEdit: true };
@@ -1293,10 +1392,11 @@ function isContentModuleOff(context) {
 }
 
 function decideBufferTool(actionName, toolName, toolInput, context = {}) {
-  const isBufferWrite = actionName === bufferDraftToolName || actionName === bufferDraftEditToolName;
+  const isBufferWrite = actionName === bufferDraftToolName || actionName === bufferDraftEditToolName || actionName === bufferDeleteToolName;
   if (isBufferWrite && isContentModuleOff(context)) return denyWithReason(`Write policy denies ${toolName}: Buffer writes need the content module.`);
   if (actionName === bufferDraftToolName) return decideBufferDraftCreate(toolName, toolInput, context);
   if (actionName === bufferDraftEditToolName) return decideBufferDraftEdit(toolName, toolInput, context);
+  if (actionName === bufferDeleteToolName) return decideBufferDelete(toolName, toolInput, context);
   const allowedToolDecision = decideAllowedTool(bufferAllowedTools, actionName, toolName);
   if (!allowedToolDecision.allow || actionName !== bufferQueryToolName) return allowedToolDecision;
   const isMutationShaped = collectStringValues(toolInput).some((inputText) => graphQlMutationPattern.test(inputText));

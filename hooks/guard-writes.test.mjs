@@ -860,6 +860,73 @@ test('denies a Buffer reschedule that changes content, publishes, unschedules, o
   assert.match(decideReschedule({}, { readPlannedBufferPosts: () => null }).reason, /content plan/);
 });
 
+const pendingDraftPost = { ...plannedBufferPost, scheduledAtMs: movedSlotMs, bufferPostId: movedPostId, status: 'draft' };
+const otherPendingDraftPost = { ...plannedBufferPost, scheduledAtMs: movedSlotMs + 3_600_000, bufferPostId: 'f'.repeat(24), status: 'draft' };
+const liveDraftThread = { ...liveScheduledThread, status: 'draft' };
+const pendingDraftNotice = '📝 X post in drafts for Tue Oct 20 12pm MT. Reply "yes eeee" to schedule it or "cut eeee" to delete it.';
+
+function decideScheduleOnReply(operatorMessageText, contextOverride = {}, inputOverride = {}) {
+  return decideReschedule({ saveToDraft: false, ...inputOverride }, {
+    readLiveBufferPostState: () => liveDraftThread,
+    readPlannedBufferPosts: () => [pendingDraftPost],
+    readNewestOperatorMessageText: () => operatorMessageText,
+    readLastReplyBeforeNewestMessageText: () => pendingDraftNotice,
+    readRecordedBufferDraft: () => ({ updatedAt: draftSavedAt }),
+    ...contextOverride
+  });
+}
+
+test('schedules a plan draft at its slot only on the operator yes bound to that draft', () => {
+  assert.deepEqual(decideScheduleOnReply('Yes'), { allow: true });
+  assert.deepEqual(decideScheduleOnReply('schedule it!'), { allow: true });
+  const twoPending = { readPlannedBufferPosts: () => [pendingDraftPost, otherPendingDraftPost] };
+  assert.match(decideScheduleOnReply('yes', twoPending).reason, /2 drafts are pending; ask the operator to reply "yes eeee"/);
+  assert.deepEqual(decideScheduleOnReply('yes eeee', twoPending), { allow: true });
+  assert.match(decideScheduleOnReply('yes ffff', twoPending).reason, /needs code eeee/);
+  const queuedElsewhere = { readPlannedBufferPosts: () => [pendingDraftPost, { ...otherPendingDraftPost, status: 'queued' }] };
+  assert.deepEqual(decideScheduleOnReply('yes', queuedElsewhere), { allow: true });
+  assert.match(decideScheduleOnReply('yes', { ...queuedElsewhere, readLastReplyBeforeNewestMessageText: () => 'X Tue 12pm "Other post" is still a draft in Buffer (ffff), schedule it?' }).reason, /last reply named code eeee/);
+  assert.match(decideScheduleOnReply('yes, and move the other one too').reason, /never schedules or deletes a post on its own/);
+  assert.match(decideScheduleOnReply('').reason, /never schedules or deletes a post on its own/);
+  assert.match(decideScheduleOnReply('yes', { isOperatorStartedTurn: () => false }).reason, /only in a turn the operator started/);
+  assert.match(decideScheduleOnReply('yes', { readPlannedBufferPosts: () => [{ ...pendingDraftPost, bufferPostId: 'd'.repeat(24) }] }, { dueAt: '2026-10-25T12:00:00-06:00' }).reason, /plan links no post/);
+  assert.match(decideScheduleOnReply('yes', {}, { dueAt: '2026-10-21T12:00:00-06:00' }).reason, /move that plan post first/);
+  assert.match(decideScheduleOnReply('yes', {}, { text: 'Rewritten first part.' }).reason, /unchanged/);
+  assert.match(decideScheduleOnReply('yes', {}, { dueAt: '2026-10-17T07:10:00-06:00' }).reason, /at least 15 minutes/);
+  assert.match(decideScheduleOnReply('yes', { readLastReplyBeforeNewestMessageText: () => 'Want me to add a dentist hold Friday 3pm?' }).reason, /last reply named code eeee/);
+  assert.match(decideScheduleOnReply('yes eeee', { readRecordedBufferDraft: () => null }).reason, /draft Glissa saved itself/);
+  const publishedWithSameCode = { ...plannedBufferPost, status: 'published', bufferPostId: '0123456789abcdef0123eeee' };
+  assert.deepEqual(decideScheduleOnReply('yes eeee', { readPlannedBufferPosts: () => [publishedWithSameCode, pendingDraftPost, otherPendingDraftPost] }), { allow: true });
+});
+
+function decideCut(operatorMessageText, contextOverride = {}, inputOverride = {}) {
+  return decideToolPermission('mcp__buffer__delete_post', { postId: movedPostId, ...inputOverride }, {
+    ...rescheduleContext,
+    readLiveBufferPostState: () => liveDraftThread,
+    readPlannedBufferPosts: () => [pendingDraftPost, otherPendingDraftPost],
+    readNewestOperatorMessageText: () => operatorMessageText,
+    readLastReplyBeforeNewestMessageText: () => pendingDraftNotice,
+    readRecordedBufferDraft: () => ({ updatedAt: draftSavedAt }),
+    ...contextOverride
+  });
+}
+
+test('deletes a plan-linked Buffer post only on the operator cut bound to that post', () => {
+  assert.deepEqual(decideCut('cut eeee'), { allow: true });
+  assert.deepEqual(decideCut('Delete it: eeee.', { readLiveBufferPostState: () => liveScheduledThread }), { allow: true });
+  assert.deepEqual(decideCut('cut', { readPlannedBufferPosts: () => [pendingDraftPost] }), { allow: true });
+  assert.match(decideCut('cut').reason, /2 drafts are pending/);
+  assert.match(decideCut('yes eeee').reason, /never schedules or deletes a post on its own/);
+  assert.match(decideCut('cut eeee', { isOperatorStartedTurn: () => false }).reason, /only in a turn the operator started/);
+  assert.match(decideCut('cut eeee', { readLiveBufferPostState: () => ({ ...liveDraftThread, status: 'sent' }) }).reason, /past deleting/);
+  assert.match(decideCut('cut eeee', { readLiveBufferPostState: () => ({ missing: true }) }).reason, /already gone/);
+  assert.match(decideCut('cut dddd', {}, { postId: 'd'.repeat(24) }).reason, /plan links no post/);
+  assert.match(decideCut('cut eeee', {}, { mode: 'shareNow' }).reason, /takes only the postId/);
+  assert.match(decideCut('cut eeee', { enabledModuleNames: [] }).reason, /need the content module/);
+  assert.match(decideCut('cut eeee', { readRecordedBufferDraft: () => null }).reason, /saved as a draft itself/);
+  assert.match(decideCut('delete it', { readPlannedBufferPosts: () => [pendingDraftPost], readLastReplyBeforeNewestMessageText: () => 'The dentist hold Friday is stale. Delete it?' }).reason, /last reply named code eeee/);
+});
+
 const draftRecordPath = '/home/x/.local/state/glissa/' + 'buffer-' + 'drafts.json';
 
 test('denies Bash and file writes that name the Buffer draft record or the live state reader', () => {

@@ -41,8 +41,8 @@ export function listRecordedBufferDraftsAtSlot(channelId, dueAtMs, environment =
 function toPlannedBufferPosts(post, timeZone) {
   try {
     const scheduledAtMs = Date.parse(getScheduledAt(post, timeZone));
-    if ([post.copy, post.threadFollowUps].some(hasChatShorthand)) return [{ scheduledAtMs, copy: null, fallback: null, threadFollowUps: null, bufferPostId: post.bufferPostId }];
-    return [{ scheduledAtMs, copy: post.copy, fallback: hasChatShorthand(post.fallback) ? null : post.fallback, threadFollowUps: post.threadFollowUps, bufferPostId: post.bufferPostId }];
+    if ([post.copy, post.threadFollowUps].some(hasChatShorthand)) return [{ scheduledAtMs, copy: null, fallback: null, threadFollowUps: null, bufferPostId: post.bufferPostId, status: post.status }];
+    return [{ scheduledAtMs, copy: post.copy, fallback: hasChatShorthand(post.fallback) ? null : post.fallback, threadFollowUps: post.threadFollowUps, bufferPostId: post.bufferPostId, status: post.status }];
   } catch {
     return [];
   }

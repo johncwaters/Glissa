@@ -145,6 +145,7 @@ test('the live session runs calendar wrapper calls and Buffer edits past the aut
 
   assert.ok(glissaAllowRules.includes('Bash(scripts/gog-calendar.sh *)'));
   assert.ok(glissaAllowRules.includes('mcp__buffer__edit_post'));
+  assert.ok(glissaAllowRules.includes('mcp__buffer__delete_post'));
 });
 
 test('the live session runs its task ledger past the auto mode classifier', () => {

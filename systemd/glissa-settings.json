@@ -10,6 +10,7 @@
       "Bash(node scripts/content.mjs *)",
       "Bash(node scripts/xpost.mjs *)",
       "mcp__buffer__edit_post",
+      "mcp__buffer__delete_post",
       "Read(~/.claude/channels/telegram/inbox/**)"
     ],
     "deny": [
