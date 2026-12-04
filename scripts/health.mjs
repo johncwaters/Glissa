@@ -66,15 +66,16 @@ async function describeTimerStall(runCommand, timerUnitName, now) {
   return confirmStallAfterRereadingNextElapse(runCommand, timerUnitName, `${stallPrefix} for ${runDescription})`)
 }
 
-async function findStalledTimerReason(repositoryRoot, runCommand, now, enabledModuleNames) {
+async function findStalledTimerReasons(repositoryRoot, runCommand, now, enabledModuleNames) {
   const unitFileNames = await readdir(join(repositoryRoot, 'systemd'))
   const timerUnitNames = unitFileNames.filter((unitFileName) => unitFileName.endsWith('.timer'))
+  const stallReasons = []
   for (const timerUnitName of timerUnitNames) {
     if (timerUnitName === 'glissa-changelog.timer' && !enabledModuleNames.includes('changelog')) continue
     const stallReason = await describeTimerStall(runCommand, timerUnitName, now)
-    if (stallReason) return stallReason
+    if (stallReason) stallReasons.push(stallReason)
   }
-  return null
+  return stallReasons
 }
 
 async function pathIsSocket(filePath) {
@@ -130,29 +131,15 @@ function findMissedMessageReason(now, readChatRecordsFromLog, timeZone) {
   return `Missed your message at ${formatLocalMessageTime(missedMessage.ts, timeZone)}, resend it`
 }
 
-export async function checkHealth({
-  now,
-  repositoryRoot,
-  dataDirectory = repositoryRoot,
-  stateDirectory,
-  runtimeDirectory,
-  watchStateFilePath,
-  runCommand = runSystemCommand,
-  readChatRecordsFromLog = readChatRecords,
-  profileDirectory,
-  enabledModuleNames = [],
-}) {
-  const currentTime = new Date(now)
-  const timeZone = resolveOperatorTimeZone({ profileDirectory, now: currentTime })
+async function findDispatchSocketReason(runtimeDirectory) {
   if (!runtimeDirectory) return 'no runtime directory'
   const socketPath = resolveDispatchSocketPath(runtimeDirectory)
   if (!await pathIsSocket(socketPath)) return 'dispatch socket absent'
   if (!await isSocketAnswering(socketPath)) return 'dispatch socket not answering'
-  const missedMessageReason = findMissedMessageReason(currentTime, readChatRecordsFromLog, timeZone)
-  if (missedMessageReason) return missedMessageReason
-  const stalledTimerReason = await findStalledTimerReason(repositoryRoot, runCommand, currentTime, enabledModuleNames)
-  if (stalledTimerReason) return stalledTimerReason
+  return null
+}
 
+async function findStaleWatchReason(watchStateFilePath, currentTime) {
   let watchState
   try {
     watchState = await readWatchState(watchStateFilePath)
@@ -170,32 +157,66 @@ export async function checkHealth({
   const oldestAccountCheck = accountChecks.reduce(
     (oldestSoFar, accountCheck) => (accountCheck.checkedAtMs < oldestSoFar.checkedAtMs ? accountCheck : oldestSoFar),
   )
-  if (currentTime.getTime() - oldestAccountCheck.checkedAtMs > maximumWatchAgeMs) {
-    return `mail watch checkedAt for ${oldestAccountCheck.accountName} is older than ${maximumWatchAgeMs / 60_000} minutes`
-  }
+  if (currentTime.getTime() - oldestAccountCheck.checkedAtMs <= maximumWatchAgeMs) return null
+  return `mail watch checkedAt for ${oldestAccountCheck.accountName} is older than ${maximumWatchAgeMs / 60_000} minutes`
+}
 
+async function findMissedBriefReasons({ currentTime, timeZone, dataDirectory, stateDirectory, profileDirectory }) {
   const { calendarDate, minutesAfterMidnight } = getLocalDateAndMinutes(currentTime, timeZone)
   let serveState
   try {
     serveState = await readServeState(resolveServeStateFilePath(stateDirectory))
   } catch {
-    return 'serve state cannot be read'
+    return ['serve state cannot be read']
   }
+  const missedBriefReasons = []
   const morningDispatchAt = serveState.lastDispatchAt.morning
   const morningWasDispatchedToday = timestampIsOnCalendarDate(morningDispatchAt, calendarDate, profileDirectory)
   if (minutesAfterMidnight >= morningBriefWindow.endMinutes + briefOverdueAfterWindowMinutes && morningWasDispatchedToday) {
     const briefPath = join(dataDirectory, 'briefs', `${calendarDate}.md`)
-    if (!await pathExists(briefPath)) return `morning brief missing for ${calendarDate}`
+    if (!await pathExists(briefPath)) missedBriefReasons.push(`morning brief missing for ${calendarDate}`)
   }
 
   const eveningDispatchAt = serveState.lastDispatchAt.evening
   const eveningWasDispatchedToday = timestampIsOnCalendarDate(eveningDispatchAt, calendarDate, profileDirectory)
-  if (minutesAfterMidnight < eveningBriefWindow.endMinutes + briefOverdueAfterWindowMinutes || !eveningWasDispatchedToday) return null
+  if (minutesAfterMidnight < eveningBriefWindow.endMinutes + briefOverdueAfterWindowMinutes || !eveningWasDispatchedToday) return missedBriefReasons
   const eveningReplyAtMs = new Date(serveState.lastReplyAt.evening).getTime()
   if (!Number.isFinite(eveningReplyAtMs) || eveningReplyAtMs < new Date(eveningDispatchAt).getTime()) {
-    return `Telegram reply missing after evening dispatch for ${calendarDate}`
+    missedBriefReasons.push(`Telegram reply missing after evening dispatch for ${calendarDate}`)
   }
-  return null
+  return missedBriefReasons
+}
+
+async function runCheckReportingItsOwnFailure(checkName, check) {
+  try {
+    return await check()
+  } catch (error) {
+    return `${checkName} check failed: ${error.message}`
+  }
+}
+
+export async function checkHealth({
+  now,
+  repositoryRoot,
+  dataDirectory = repositoryRoot,
+  stateDirectory,
+  runtimeDirectory,
+  watchStateFilePath,
+  runCommand = runSystemCommand,
+  readChatRecordsFromLog = readChatRecords,
+  profileDirectory,
+  enabledModuleNames = [],
+}) {
+  const currentTime = new Date(now)
+  const timeZone = resolveOperatorTimeZone({ profileDirectory, now: currentTime })
+  const failures = [
+    await runCheckReportingItsOwnFailure('dispatch socket', () => findDispatchSocketReason(runtimeDirectory)),
+    await runCheckReportingItsOwnFailure('missed message', () => findMissedMessageReason(currentTime, readChatRecordsFromLog, timeZone)),
+    await runCheckReportingItsOwnFailure('timer', () => findStalledTimerReasons(repositoryRoot, runCommand, currentTime, enabledModuleNames)),
+    await runCheckReportingItsOwnFailure('mail watch', () => findStaleWatchReason(watchStateFilePath, currentTime)),
+    await runCheckReportingItsOwnFailure('brief', () => findMissedBriefReasons({ currentTime, timeZone, dataDirectory, stateDirectory, profileDirectory })),
+  ]
+  return failures.flat().filter((failure) => failure !== null)
 }
 
 async function runHealth(commandArguments, { environment = process.env, now = new Date(), profileDirectory = getProfileDirectory(environment) } = {}) {
@@ -207,7 +228,7 @@ async function runHealth(commandArguments, { environment = process.env, now = ne
   } catch {
     enabledModuleNames = knownModuleNames
   }
-  const failure = await checkHealth({
+  const failures = await checkHealth({
     now,
     profileDirectory,
     repositoryRoot: resolveRepositoryPath(),
@@ -217,9 +238,10 @@ async function runHealth(commandArguments, { environment = process.env, now = ne
     watchStateFilePath: getWatchStateFilePath(environment),
     enabledModuleNames,
   })
-  if (!failure) return 0
-  logEvent('health', 'failed', { reason: failure })
-  console.log(`health: ${failure}`)
+  if (failures.length === 0) return 0
+  const failureLine = failures.join('; ')
+  logEvent('health', 'failed', { reason: failureLine })
+  console.log(`health: ${failureLine}`)
   return 1
 }
 
