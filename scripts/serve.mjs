@@ -616,6 +616,7 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
       const dispatchAnswer = acceptDispatchToken(tokenText.slice(0, newlineIndex).replace(/\r$/, ''))
       connection.end(`${dispatchAnswer}\n`)
     })
+    connection.on('error', () => connection.destroy())
     connection.on('close', () => openConnections.delete(connection))
   })
 

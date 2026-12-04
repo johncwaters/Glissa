@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { chmod, mkdir, readFile, readlink, stat, symlink, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:net'
+import { createConnection, createServer } from 'node:net'
 import { join } from 'node:path'
 import test from 'node:test'
 import {
@@ -608,5 +608,25 @@ test('a symlinked runtime directory refuses startup', async () => {
     assert.notEqual(await waitForProcessExit(supervisor), 0)
     assert.equal(await fixture.isPollerGone(), true)
     assert.equal((await fixture.readLoggedEvents()).find(({ event }) => event === 'exit')?.reason, 'runtime directory unsafe')
+  })
+})
+
+async function resetDispatchConnectionBeforeReadingAnswer(socketPath) {
+  const connection = createConnection(socketPath)
+  connection.pause()
+  await new Promise((resolve) => connection.once('connect', resolve))
+  connection.write('unknown-mode\n')
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  connection.destroy()
+}
+
+test('a dispatch client that resets its connection leaves the supervisor running', async () => {
+  await withServeFixture(async (fixture) => {
+    const supervisor = fixture.startServe()
+    await fixture.waitForLogEvent(({ event }) => event === 'poller_ready', 'poller readiness')
+    await resetDispatchConnectionBeforeReadingAnswer(fixture.socketPath)
+    assert.equal(await sendDispatchToken(fixture.socketPath, 'unknown-mode'), 'rejected unknown mode')
+    assert.equal((await fixture.readLoggedEvents()).some(({ event }) => event === 'exit'), false)
+    await fixture.stopServe(supervisor)
   })
 })
