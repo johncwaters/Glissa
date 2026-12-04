@@ -9,11 +9,14 @@ import { isMainModule, runCommandLine } from './command-line.mjs'
 import { readJsonFile, writeJsonFileAtomically } from './json-file.mjs'
 import { logEvent } from './log.mjs'
 import { isModuleEnabled, readGlissaConfig, resolveGlissaConfigDirectory } from './glissa-config.mjs'
+import { formatLocalTimestamp, resolveOperatorTimeZone } from './operator-time-zone.mjs'
+import { getProfileDirectory } from './profile.mjs'
 import { resolveGlissaDataDirectory, resolveRepositoryPath } from './repository-path.mjs'
 
 export const acceptedDispatchAnswer = 'accepted'
 export const queuedDispatchAnswer = 'queued'
 export const alreadyQueuedDispatchAnswer = 'already queued'
+export const heldDispatchAnswer = 'held'
 export const rejectedDispatchAnswerPrefix = 'rejected '
 
 const telegramPluginSource = 'telegram@claude-plugins-official'
@@ -25,6 +28,8 @@ const mcpReconnectRequestIdPrefix = 'glissa-mcp-reconnect:'
 const sessionScopedConnectorAccessErrorCode = 'mcp_connector_access_unverified'
 const connectorRestartCooldownHours = 6
 const socketProbeTimeoutMs = 500
+const cliErrorKindsOnlyTheOperatorOrAResetCanFix = new Set(['rate_limit', 'authentication_failed', 'oauth_org_not_allowed', 'account_on_hold', 'verification_required', 'billing_error', 'cloud_credential_error'])
+const holdWithoutResetMs = 3_600_000
 const promptsByMode = {
   hello: 'First start: follow the First start rule.',
   morning: '/glissa:daily-brief morning ',
@@ -225,9 +230,12 @@ export async function readServeState(stateFilePath) {
       ? savedState.lastReplyAt
       : {}
     const lastConnectorRestartAt = typeof savedState?.lastConnectorRestartAt === 'string' ? savedState.lastConnectorRestartAt : null
-    return { lastDispatchAt, lastReplyAt, lastConnectorRestartAt }
+    const heldUntil = typeof savedState?.heldUntil === 'string' ? savedState.heldUntil : null
+    const holdReason = typeof savedState?.holdReason === 'string' ? savedState.holdReason : null
+    const isHoldAlerted = savedState?.isHoldAlerted === true
+    return { lastDispatchAt, lastReplyAt, lastConnectorRestartAt, heldUntil, holdReason, isHoldAlerted }
   } catch (error) {
-    if (error?.code === 'ENOENT') return { lastDispatchAt: {}, lastReplyAt: {}, lastConnectorRestartAt: null }
+    if (error?.code === 'ENOENT') return { lastDispatchAt: {}, lastReplyAt: {}, lastConnectorRestartAt: null, heldUntil: null, holdReason: null, isHoldAlerted: false }
     throw error
   }
 }
@@ -284,6 +292,25 @@ function isTurnStartUserEvent(event) {
   if (typeof messageContent === 'string') return true
   if (!Array.isArray(messageContent)) return false
   return !messageContent.some((block) => block?.type === 'tool_result')
+}
+
+function readRefusalText(event) {
+  const messageContent = event.message?.content
+  if (!Array.isArray(messageContent)) return String(event.error)
+  const refusalText = messageContent.filter((block) => block?.type === 'text').map((block) => block.text).join(' ').trim()
+  return refusalText || String(event.error)
+}
+
+function readRejectedResetMs(event) {
+  const rateLimitInfo = event.rate_limit_info
+  if (rateLimitInfo?.status !== 'rejected' || !Number.isFinite(rateLimitInfo.resetsAt)) return null
+  return rateLimitInfo.resetsAt * 1_000
+}
+
+function describeHeldUntil({ heldUntilMs, hasResetTime, timeZone }) {
+  const heldUntilText = `${formatLocalTimestamp(heldUntilMs, timeZone)} ${timeZone}`
+  if (hasResetTime) return `Timed runs are paused until ${heldUntilText}.`
+  return `Timed runs are paused until ${heldUntilText}, then retried once an hour until a turn goes through.`
 }
 
 function hasConnectorAccessError(event) {
@@ -359,6 +386,8 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
   let isStopping = false
   let isRestartAwaitingIdle = false
   let isTurnOpen = false
+  let latestRejectedResetMs = null
+  let turnFailure = null
   let hasFinished = false
   let stateWritePromise = Promise.resolve()
   let pollerCheckTimer
@@ -378,6 +407,9 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
       lastDispatchAt: { ...serveState.lastDispatchAt },
       lastReplyAt: { ...serveState.lastReplyAt },
       lastConnectorRestartAt: serveState.lastConnectorRestartAt,
+      heldUntil: serveState.heldUntil,
+      holdReason: serveState.holdReason,
+      isHoldAlerted: serveState.isHoldAlerted,
     }
     stateWritePromise = stateWritePromise
       .catch(() => undefined)
@@ -446,6 +478,66 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
     queueStateWrite()
     isRestartAwaitingIdle = true
     finishStoppingWhenIdle()
+  }
+
+  function markHoldUnalerted(failureFields) {
+    logEvent('serve', 'refusal_alert_failed', failureFields)
+    if (serveState.holdReason === null) return
+    serveState.isHoldAlerted = false
+    queueStateWrite()
+  }
+
+  function sendRefusalAlert(alertMessage) {
+    const alertProcess = spawn(join(packageRoot, 'scripts', 'alert.sh'), ['session'], {
+      env: { ...environment, TELEGRAM_CHANNEL_DIR: channelDirectory, ALERT_MESSAGE: alertMessage },
+      stdio: 'ignore',
+    })
+    alertProcess.on('error', (error) => markHoldUnalerted({ reason: error.message }))
+    alertProcess.on('exit', (exitCode) => {
+      if (exitCode === 0) return
+      markHoldUnalerted({ exit_code: exitCode })
+    })
+  }
+
+  function holdAfterRefusedTurn({ errorKind, refusalText }) {
+    const nowMs = Date.now()
+    const hasResetTime = errorKind === 'rate_limit' && latestRejectedResetMs !== null && latestRejectedResetMs > nowMs
+    const heldUntilMs = hasResetTime ? latestRejectedResetMs : nowMs + holdWithoutResetMs
+    const shouldAlert = !serveState.isHoldAlerted
+    serveState.heldUntil = new Date(heldUntilMs).toISOString()
+    serveState.holdReason = refusalText
+    serveState.isHoldAlerted = true
+    queueStateWrite()
+    logEvent('serve', 'session_refused', { error: errorKind, held_until: serveState.heldUntil, alerted: shouldAlert })
+    if (!shouldAlert) return
+    const timeZone = resolveOperatorTimeZone({ profileDirectory: getProfileDirectory(environment), now: new Date(nowMs) })
+    sendRefusalAlert(`Claude refused Glissa's turn: ${refusalText}\n${describeHeldUntil({ heldUntilMs, hasResetTime, timeZone })}`)
+  }
+
+  function recordHeldModeAsDispatchedSoHealthReportsAMissedBrief(mode) {
+    serveState.lastDispatchAt[mode] = new Date().toISOString()
+    queueStateWrite()
+  }
+
+  function clearHold() {
+    if (serveState.holdReason === null && serveState.heldUntil === null) return
+    serveState.heldUntil = null
+    serveState.holdReason = null
+    serveState.isHoldAlerted = false
+    queueStateWrite()
+    logEvent('serve', 'session_resumed')
+  }
+
+  function finishTurnHold() {
+    const failure = turnFailure
+    turnFailure = null
+    if (failure === null) {
+      latestRejectedResetMs = null
+      clearHold()
+      return
+    }
+    if (cliErrorKindsOnlyTheOperatorOrAResetCanFix.has(failure.errorKind)) holdAfterRefusedTurn(failure)
+    latestRejectedResetMs = null
   }
 
   logEvent('serve', 'launch')
@@ -535,6 +627,11 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
       logEvent('serve', 'dispatch_rejected', { reason: 'unknown mode' })
       return `${rejectedDispatchAnswerPrefix}unknown mode`
     }
+    if (Date.now() < Date.parse(serveState.heldUntil ?? '')) {
+      logEvent('serve', 'dispatch_held', { mode, held_until: serveState.heldUntil })
+      recordHeldModeAsDispatchedSoHealthReportsAMissedBrief(mode)
+      return heldDispatchAnswer
+    }
     if (modeInFlight === mode || dispatchedModesAwaitingStart.includes(mode)) {
       logEvent('serve', 'dispatch_skipped', { mode, reason: 'mode already queued' })
       return alreadyQueuedDispatchAnswer
@@ -563,6 +660,10 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
       return
     }
     if (event.type === 'control_response') return
+    if (event.type === 'rate_limit_event') {
+      latestRejectedResetMs = readRejectedResetMs(event) ?? latestRejectedResetMs
+      return
+    }
     if (event.type === 'system' && event.subtype === 'init') {
       const { pluginsOk, mcpOk } = getTelegramInitStatus(event)
       const initStatus = `${pluginsOk}:${mcpOk}`
@@ -579,6 +680,9 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
       modeInFlight = dispatchedModesAwaitingStart.shift()
       return
     }
+    if (event.type === 'assistant' && typeof event.error === 'string' && event.error !== '') {
+      turnFailure = { errorKind: event.error, refusalText: readRefusalText(event) }
+    }
     if (event.type === 'assistant' && Array.isArray(event.message?.content) && modeInFlight !== null) {
       const hasTelegramReply = event.message.content.some((block) => block?.type === 'tool_use' && block.name === 'mcp__plugin_telegram_telegram__reply')
       if (hasTelegramReply) {
@@ -588,6 +692,7 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
     }
     if (event.type !== 'result') return
     isTurnOpen = false
+    finishTurnHold()
     if (modeInFlight === null) {
       dispatchedModesAwaitingStart.shift()
       finishStoppingWhenIdle()

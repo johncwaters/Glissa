@@ -41,9 +41,15 @@ readFailingInvocationJournal() {
   journalctl --user -u "$monitorUnit" -n 20 -o cat --since -1h 2>/dev/null
 }
 
-failureJournalLine="$(readFailingInvocationJournal | grep -v '^[[:space:]]*$' | tail -n 1)"
-[ -z "$failureJournalLine" ] && failureJournalLine="no journal output"
-messageText="Glissa could not complete the $alertInstance run."$'\n'"$failureJournalLine"
+composeJournalMessage() {
+  local failureJournalLine
+  failureJournalLine="$(readFailingInvocationJournal | grep -v '^[[:space:]]*$' | tail -n 1)"
+  [ -z "$failureJournalLine" ] && failureJournalLine="no journal output"
+  printf 'Glissa could not complete the %s run.\n%s' "$alertInstance" "$failureJournalLine"
+}
+
+messageText="${ALERT_MESSAGE:-}"
+[ -z "$messageText" ] && messageText="$(composeJournalMessage)"
 botToken="$(sed -n 's/^TELEGRAM_BOT_TOKEN=//p' "$telegramChannelDirectory/.env" 2>/dev/null | tr -d '\r' | head -n 1)"
 if [ -z "$botToken" ]; then
   failAlert "no bot token" "no telegram bot token in $telegramChannelDirectory/.env"
@@ -54,7 +60,9 @@ if [ "$isDryRun" = "1" ]; then
 fi
 stampFile="${GLISSA_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/glissa}/alert-$alertInstance"
 stampModifiedSeconds="$(stat -c %Y "$stampFile" 2>/dev/null || echo 0)"
-if [ "$(($(date +%s) - stampModifiedSeconds))" -lt 3600 ]; then
+isOncePerEpisodeServeAlert=0
+[ -n "${ALERT_MESSAGE:-}" ] && isOncePerEpisodeServeAlert=1
+if [ "$isOncePerEpisodeServeAlert" = "0" ] && [ "$(($(date +%s) - stampModifiedSeconds))" -lt 3600 ]; then
   logAlertEvent throttled
   echo "alert: throttled" >&2
   exit 0

@@ -122,9 +122,13 @@ Every component appends one JSON object per line to `logs/glissa.jsonl` in the d
 | `serve` | `dispatch` | `mode`, `queued` |
 | `serve` | `dispatch_rejected` | `reason` |
 | `serve` | `dispatch_skipped` | `mode`, `reason` |
+| `serve` | `dispatch_held` | `mode`, `held_until` |
+| `serve` | `session_refused` | `error` (`rate_limit` or `authentication_failed`), `held_until`, `alerted` |
+| `serve` | `session_resumed` | none |
+| `serve` | `refusal_alert_failed` | `reason` |
 | `serve` | `poller_lost` | `reason` |
 | `serve` | `exit` | `exit_code`, `ran_for_seconds`, `reason` |
-| `dispatch` | `sent` | `mode`, `answer` (`accepted`, `queued`, or `already queued`) |
+| `dispatch` | `sent` | `mode`, `answer` (`accepted`, `queued`, `already queued`, or `held`) |
 | `dispatch` | `failed` | `mode`, `reason`, `answer` |
 | `health` | `failed` | `reason` |
 | `alert` | `sent` | `instance` |

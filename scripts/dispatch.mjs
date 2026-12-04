@@ -9,6 +9,7 @@ import { getDueTasks, getTaskFilePath } from './tasks.mjs'
 import {
   acceptedDispatchAnswer,
   alreadyQueuedDispatchAnswer,
+  heldDispatchAnswer,
   queuedDispatchAnswer,
   readServeState,
   rejectedDispatchAnswerPrefix,
@@ -89,7 +90,7 @@ export async function runDispatch(commandArguments, { environment = process.env,
       const newlineIndex = answerText.indexOf('\n')
       if (newlineIndex === -1) return
       const answerLine = answerText.slice(0, newlineIndex).replace(/\r$/, '')
-      if ([acceptedDispatchAnswer, queuedDispatchAnswer, alreadyQueuedDispatchAnswer].includes(answerLine)) {
+      if ([acceptedDispatchAnswer, queuedDispatchAnswer, alreadyQueuedDispatchAnswer, heldDispatchAnswer].includes(answerLine)) {
         finish(0, 'sent', null, answerLine)
         return
       }
