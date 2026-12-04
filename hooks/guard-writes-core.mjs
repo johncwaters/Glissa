@@ -266,6 +266,7 @@ const claudeDocsAllowedTools = new Set(['guide', 'read']);
 const bashToolName = 'Bash';
 const bashCommandFieldName = 'command';
 const gogCommandBasename = 'gog';
+const gogNamePattern = /gog(?![A-Za-z0-9_])|\$\{?[Gg][Oo][Gg]/;
 const gogCalendarWrapperPath = 'scripts/gog-calendar.sh';
 const gogCalendarWrapperBasename = 'gog-calendar.sh';
 const shellCompositionMarkers = [';', '&&', '||', '|', '&', '\n', '\r', '`', '$(', '<('];
@@ -2205,7 +2206,7 @@ function decideCommandAvoidsPosthogKey(toolName, commandText) {
 }
 
 function doesCommandNameGog(commandText) {
-  return readTextOutsideGuardedScriptNames(commandText.toLowerCase()).includes(gogCommandBasename);
+  return gogNamePattern.test(readTextOutsideGuardedScriptNames(commandText));
 }
 
 function decideCommandNameIsNotExpanded(toolName, commandText, shellWordEntries, commandNamesGog) {

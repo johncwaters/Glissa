@@ -1309,6 +1309,29 @@ test('allows reading a setup script rather than running it', () => {
   assert.deepEqual(decideBashCommandText('cat scripts/gog-mcp.sh'), { allow: true });
 });
 
+test('allows reads of gog tool-result files and of identifiers that only contain gog', () => {
+  const toolResultPath = '/home/a/.claude/projects/p/s/tool-results/mcp-gog_personal_1-calendar_events-1792933852033.txt';
+  for (const commandText of [
+    `F=${toolResultPath}; jq -r '.stdout.events | length' "$F"; jq -r '.stdout.nextPageToken' "$F"`,
+    `jq -r '.stdout.events[] | .summary' ${toolResultPath} | head -c 20000`,
+    `python3 -I -c "import json; print(len(json.load(open('${toolResultPath}'))['stdout']['events']))"`,
+    "grep -n 'gogCommandBasename =\\|doesCommandNameGog' hooks/guard-writes-core.mjs | head"
+  ]) {
+    assert.deepEqual(decideBashCommandText(commandText), { allow: true }, commandText);
+  }
+  for (const commandText of [
+    'xargs gog calendar events',
+    'python3 -c "import subprocess; subprocess.run([\'gog\'])"',
+    '/usr/local/bin/gog calendar events; ls',
+    'env -Sgog calendar create primary --summary x',
+    'ls; ${CMD:-gog} calendar delete primary e1',
+    'ls; $1gog calendar delete primary e1',
+    'ls; $GOG_BIN calendar delete primary event-1'
+  ]) {
+    assert.equal(decideBashCommandText(commandText).allow, false, commandText);
+  }
+});
+
 test('denies a read of the calendar wrapper and a read joined to a wrapper run', () => {
   const plainRead = decideBashCommandText('cat scripts/gog-calendar.sh');
   assert.equal(plainRead.allow, false);
