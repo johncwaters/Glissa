@@ -223,13 +223,16 @@ test('add --stdin stores shell metacharacters in the title verbatim', async () =
   })
 })
 
-test('add --stdin stores an undated buy-list item', async () => {
+test('add --stdin stores undated tasks whether due is omitted or null', async () => {
   await withTemporaryLedger(async (taskFilePath) => {
-    const addResult = await runTaskCliProcessWithStandardInput(taskFilePath, JSON.stringify({ title: 'Buy a USB hub', kind: 'buy' }), 'add', '--stdin')
-    assert.equal(addResult.exitCode, 0)
-    const [storedTask] = await readTasks(taskFilePath)
-    assert.equal(storedTask.kind, 'buy')
-    assert.equal(storedTask.due, null)
+    const buyResult = await runTaskCliProcessWithStandardInput(taskFilePath, JSON.stringify({ title: 'Buy a USB hub', kind: 'buy' }), 'add', '--stdin')
+    const todoResult = await runTaskCliProcessWithStandardInput(taskFilePath, JSON.stringify({ title: 'Book an oil change', kind: 'todo', due: null, source: null, notes: null }), 'add', '--stdin')
+    assert.equal(buyResult.exitCode, 0)
+    assert.equal(todoResult.exitCode, 0)
+    const [buyTask, todoTask] = await readTasks(taskFilePath)
+    assert.equal(buyTask.kind, 'buy')
+    assert.equal(buyTask.due, null)
+    assert.deepEqual([todoTask.due, todoTask.source, todoTask.notes], [null, null, null])
   })
 })
 

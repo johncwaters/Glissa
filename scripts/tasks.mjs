@@ -9,6 +9,7 @@ import { resolveDataPath } from './repository-path.mjs'
 const taskKinds = new Set(['reminder', 'follow-up', 'todo', 'buy', 'hunt'])
 const taskFields = ['id', 'title', 'kind', 'status', 'due', 'source', 'notes', 'createdAt', 'updatedAt', 'notifiedAt', 'doneAt', 'every', 'until', 'seen']
 const taskInputFields = new Set(['title', 'kind', 'due', 'source', 'notes', 'every', 'until'])
+const nullableTaskInputFields = new Set(['due', 'source', 'notes'])
 const standardInputFlagName = '--stdin'
 const doneTaskRetentionDays = 30
 const huntLifetimeDays = 30
@@ -109,8 +110,9 @@ function parseTaskInputJson(inputText) {
 async function readTaskInputFromStandardInput(readStandardInput) {
   const taskInput = parseTaskInputJson(await readStandardInput())
   if (!isPlainObject(taskInput)) throw new Error('Task input must be a JSON object')
-  validateStringFields(taskInput, taskInputFields, { inputName: 'Task input' })
-  return taskInput
+  const presentTaskInput = Object.fromEntries(Object.entries(taskInput).filter(([fieldName, value]) => !(nullableTaskInputFields.has(fieldName) && value === null)))
+  validateStringFields(presentTaskInput, taskInputFields, { inputName: 'Task input' })
+  return presentTaskInput
 }
 
 function parseHuntEndDate(until, now) {
