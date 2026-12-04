@@ -130,6 +130,30 @@ test('rejects a decision asked in any sent morning brief of the past six days, i
   })
 })
 
+test('rejects a digest story whose link, slash, www, and utm aside, a sent digest of the past 30 days already carried', async () => {
+  await withTemporaryDirectory('glissa-digest-', async (temporaryDirectory) => {
+    await writeFile(join(temporaryDirectory, '2026-11-10-digest.md'), '📝 **TLDR Tue Nov 10**\n\n- [Not everything needs an LLM](https://newsletter.example/p/decision-models) (6 min): small models gate large ones.\n')
+    await writeFile(join(temporaryDirectory, '2026-11-17-digest-unsent.md'), '📝 **TLDR Tue Nov 17**\n\n- [A new story](https://news.example/new) (4 min): it never sent.\n')
+    await writeFile(join(temporaryDirectory, '2026-10-01-digest.md'), '📝 **TLDR Thu Oct 1**\n\n- [Old story](https://news.example/old) (3 min): it ran long ago.\n')
+    const checkedDigestPath = join(temporaryDirectory, '2026-11-18-digest-unsent.md')
+    await writeFile(checkedDigestPath, [
+      '📝 **TLDR Wed Nov 18**',
+      '',
+      '- [Not everything needs an LLM](https://newsletter.example/p/decision-models) (7 min): decision models gate LLM calls.',
+      '- [Old story](https://news.example/old) (3 min): it ran long ago.',
+      '- [A new story](https://news.example/new) (4 min): something new happened.',
+      '- [Slash variant](https://www.newsletter.example/p/decision-models/?utm_medium=email) (5 min): the same story relinked.',
+      '',
+    ].join('\n'))
+    const errorLines = []
+    assert.equal(await runBriefCheck([checkedDigestPath], { writeError: (line) => errorLines.push(line) }), briefViolationsExitCode)
+    assert.deepEqual(errorLines, [
+      '3: Story already sent in 2026-11-10-digest.md, so leave it out: https://newsletter.example/p/decision-models',
+      '6: Story already sent in 2026-11-10-digest.md, so leave it out: https://www.newsletter.example/p/decision-models/?utm_medium=email',
+    ])
+  })
+})
+
 test('rejects an item about picking seats on a spelled-out carrier', () => {
   const parts = ['Ahead:', 'Tue Sept 15 Pick seats on Example Air 202.']
   assert.match(firstReason(briefFile({ parts })), /Airline seat selection never earns a brief item/)

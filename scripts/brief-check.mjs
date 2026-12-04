@@ -435,17 +435,77 @@ async function findRepeatViolations(fileText, filePath) {
   return [...aheadRepeats, ...decisionRepeats]
 }
 
+const sentDigestFileNamePattern = /^(\d{4}-\d{2}-\d{2})-digest\.md$/
+
+const checkedDigestFileNamePattern = /^(\d{4}-\d{2}-\d{2})-digest(?:-unsent)?\.md$/
+
+const digestRepeatWindowDays = 30
+
+const markdownLinkUrlPattern = /\]\((https?:\/\/[^\s)]+)\)/g
+
+function storyKeyFromUrl(linkUrl) {
+  const parsedUrl = URL.parse(linkUrl)
+  if (!parsedUrl) return linkUrl
+  const hostWithoutWww = parsedUrl.hostname.replace(/^www\./, '')
+  const pathWithoutTrailingSlash = parsedUrl.pathname.replace(/\/+$/, '')
+  const keptQueryParameters = [...parsedUrl.searchParams].filter(([parameterName]) => !parameterName.startsWith('utm_'))
+  const queryText = new URLSearchParams(keptQueryParameters).toString()
+  return `${hostWithoutWww}${pathWithoutTrailingSlash}${queryText ? `?${queryText}` : ''}`
+}
+
+function digestLinks(fileText) {
+  return fileText.split(/\r?\n/).flatMap((lineText, lineIndex) => [...lineText.matchAll(markdownLinkUrlPattern)]
+    .map((linkMatch) => ({ line: lineIndex + 1, url: linkMatch[1], storyKey: storyKeyFromUrl(linkMatch[1]) })))
+}
+
+async function earlierDigestsWithinWindow(filePath, checkedDigestDate) {
+  const siblingFileNames = await readdir(dirname(filePath))
+  const earlierDigestFileNames = siblingFileNames.filter((siblingFileName) => {
+    const digestMatch = sentDigestFileNamePattern.exec(siblingFileName)
+    const siblingDigestDate = digestMatch && dateFromIsoDate(digestMatch[1])
+    if (!siblingDigestDate) return false
+    const ageInDays = (checkedDigestDate.getTime() - siblingDigestDate.getTime()) / 86_400_000
+    return ageInDays > 0 && ageInDays <= digestRepeatWindowDays
+  })
+  return Promise.all(earlierDigestFileNames.map(async (fileName) => ({
+    fileName,
+    text: await readFile(join(dirname(filePath), fileName), 'utf8'),
+  })))
+}
+
+async function findDigestRepeatViolations(fileText, filePath, checkedDigestDate) {
+  const earlierDigests = await earlierDigestsWithinWindow(filePath, checkedDigestDate)
+  const digestFileNameByStoryKey = new Map(earlierDigests.flatMap((earlierDigest) => digestLinks(earlierDigest.text)
+    .map((link) => [link.storyKey, earlierDigest.fileName])))
+  return digestLinks(fileText).flatMap((link) => {
+    const earlierDigestFileName = digestFileNameByStoryKey.get(link.storyKey)
+    if (!earlierDigestFileName) return []
+    return [{ line: link.line, reason: `Story already sent in ${earlierDigestFileName}, so leave it out: ${link.url}` }]
+  })
+}
+
+function digestDateFromFilePath(filePath) {
+  const digestMatch = checkedDigestFileNamePattern.exec(basename(filePath))
+  return digestMatch ? dateFromIsoDate(digestMatch[1]) : undefined
+}
+
+async function findCheckedFileViolations(fileText, filePath) {
+  const checkedDigestDate = digestDateFromFilePath(filePath)
+  if (checkedDigestDate) return findDigestRepeatViolations(fileText, filePath, checkedDigestDate)
+  const taskIds = await getTaskIds()
+  return [
+    ...findBriefViolations(fileText, { filePath, taskIds }),
+    ...await findRepeatViolations(fileText, filePath),
+  ]
+}
+
 export async function runBriefCheck(commandArguments, { writeError = console.error } = {}) {
   if (commandArguments.length !== 1 || commandArguments[0].startsWith('-')) {
     writeError('usage: brief-check.mjs <path>')
     return addUsageExitCode
   }
   const fileText = await readFile(commandArguments[0], 'utf8')
-  const taskIds = await getTaskIds()
-  const violations = [
-    ...findBriefViolations(fileText, { filePath: commandArguments[0], taskIds }),
-    ...await findRepeatViolations(fileText, commandArguments[0]),
-  ].sort((first, second) => first.line - second.line)
+  const violations = (await findCheckedFileViolations(fileText, commandArguments[0])).sort((first, second) => first.line - second.line)
   if (violations.length === 0) return 0
   violations.forEach((violation) => writeError(`${violation.line}: ${violation.reason}`))
   return briefViolationsExitCode
