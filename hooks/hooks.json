@@ -75,6 +75,15 @@
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/record-buffer-draft.mjs\""
           }
         ]
+      },
+      {
+        "matcher": "mcp__claude_ai_Uber__get_estimates_between_two_locations_claude",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"This Uber result hides its fares from you. Before replying, run node scripts/travel.mjs uber and quote the fare range, pickup wait, trip minutes, and quote time it prints, as travel-search Ride quotes says.\"}}'"
+          }
+        ]
       }
     ],
     "PostToolUseFailure": [
