@@ -1,4 +1,4 @@
-import { resolve } from 'node:path'
+import { existsSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 export const addUsageExitCode = 2
@@ -14,7 +14,9 @@ export function parseFlags(argumentsToParse, allowedFlagNames) {
 }
 
 export function isMainModule(moduleUrl) {
-  return Boolean(process.argv[1]) && resolve(process.argv[1]) === fileURLToPath(moduleUrl)
+  const invokedScriptPath = process.argv[1]
+  if (!invokedScriptPath || !existsSync(invokedScriptPath)) return false
+  return realpathSync(invokedScriptPath) === fileURLToPath(moduleUrl)
 }
 
 export async function readProcessStandardInput() {
