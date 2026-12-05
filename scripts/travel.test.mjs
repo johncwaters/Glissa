@@ -984,3 +984,35 @@ test('prices rejects an overlong query or a malformed country without spending a
     })
   }
 })
+
+test('uber reads fares only from the newest Uber estimate result in this session transcript', async () => {
+  await withTemporaryTravelFiles(async (paths) => {
+    const sessionId = 'session-under-test'
+    const transcriptPath = join(paths.temporaryDirectory, 'transcript.jsonl')
+    const logFilePath = join(paths.temporaryDirectory, 'glissa.jsonl')
+    const uberToolName = 'mcp__claude_ai_Uber__get_estimates_between_two_locations_claude'
+    const toolUseRecord = (toolUseId) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: uberToolName, id: toolUseId }] } })
+    const resultRecord = (toolUseId, mcpMeta) => JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: toolUseId }] }, ...(mcpMeta && { mcpMeta }) })
+    const estimateMeta = (lowerFare) => ({ _meta: {
+      current_time: '2026-12-05 08:47:09 PST', origin_text: 'SFO', destination_text: '21 Example Ln', all_product_deep_link: 'https://m.uber.com/example',
+      ride_estimate: { product_estimates: [{ product: { display_name: 'UberX', capacity: 4 }, fare: { currency_code: 'USD', range_fare: { lower: lowerFare, upper: '3600000' } }, eta: { eta_in_seconds: 589 }, route: { duration_in_seconds: 1109 }, deep_link: 'https://m.uber.com/uberx' }] },
+    } })
+    await writeFile(logFilePath, `${JSON.stringify({ event: 'session_start', session_id: sessionId, transcript_path: transcriptPath })}\n`)
+    const runUber = async (commandSessionId = sessionId) => {
+      const outputLines = []
+      const exitCode = await runTravelCommand(['uber'], { sessionId: commandSessionId, logFilePath, writeOutput: (line) => outputLines.push(line), writeError: () => {} })
+      return { exitCode, outputLines }
+    }
+
+    await writeFile(transcriptPath, [toolUseRecord('first'), resultRecord('first', estimateMeta('1000000')), toolUseRecord('second'), resultRecord('second', estimateMeta('2300000'))].join('\n'))
+    const newestQuote = await runUber()
+    assert.equal(newestQuote.exitCode, 0)
+    assert.deepEqual(JSON.parse(newestQuote.outputLines[0]).rides[0], { name: 'UberX', seats: 4, fareLow: 23, fareHigh: 36, currency: 'USD', pickupMinutes: 10, tripMinutes: 18, link: 'https://m.uber.com/uberx' })
+    assert.equal((await runUber('another-session')).exitCode, nothingFoundExitCode)
+
+    await writeFile(transcriptPath, [toolUseRecord('first'), resultRecord('first', estimateMeta('2300000')), toolUseRecord('second'), resultRecord('second')].join('\n'))
+    const newestWithoutFares = await runUber()
+    assert.equal(newestWithoutFares.exitCode, upstreamExitCode)
+    assert.deepEqual(newestWithoutFares.outputLines, [])
+  })
+})

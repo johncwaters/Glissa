@@ -24,6 +24,7 @@ const missedMessageMaximumAgeMs = 20 * 60 * 1_000
 const runningTriggeredUnitStates = new Set(['active', 'activating', 'deactivating'])
 const maximumTriggeredUnitRunMs = 5 * 60 * 1_000
 const briefOverdueAfterWindowMinutes = 30
+const signInWarningMs = 3 * 24 * 60 * 60 * 1_000
 const executeFile = promisify(execFile)
 
 async function runSystemCommand(command, commandArguments) {
@@ -187,6 +188,27 @@ async function findMissedBriefReasons({ currentTime, timeZone, dataDirectory, st
   return missedBriefReasons
 }
 
+function keepStatusPrintedBeforeSignedOutExit(error) {
+  if (!error.stdout) throw error
+  return error.stdout
+}
+
+async function readClaudeAuthStatusFromCommand() {
+  const authStatusText = await runSystemCommand(process.env.GLISSA_CLAUDE_COMMAND || 'claude', ['auth', 'status'])
+    .catch(keepStatusPrintedBeforeSignedOutExit)
+  return JSON.parse(authStatusText)
+}
+
+async function findSignInExpiryReason(readClaudeAuthStatus, currentTime, timeZone) {
+  const authStatus = await readClaudeAuthStatus()
+  if (!authStatus.loggedIn) return 'Claude is signed out; run claude auth login'
+  if (!authStatus.loginExpiresAt) return null
+  const loginExpiresAt = new Date(authStatus.loginExpiresAt)
+  if (loginExpiresAt.getTime() - currentTime.getTime() >= signInWarningMs) return null
+  const endDate = loginExpiresAt.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone })
+  return `Claude sign-in ends ${endDate}; run claude auth login`
+}
+
 async function runCheckReportingItsOwnFailure(checkName, check) {
   try {
     return await check()
@@ -204,6 +226,7 @@ export async function checkHealth({
   watchStateFilePath,
   runCommand = runSystemCommand,
   readChatRecordsFromLog = readChatRecords,
+  readClaudeAuthStatus = readClaudeAuthStatusFromCommand,
   profileDirectory,
   enabledModuleNames = [],
 }) {
@@ -215,6 +238,7 @@ export async function checkHealth({
     await runCheckReportingItsOwnFailure('timer', () => findStalledTimerReasons(repositoryRoot, runCommand, currentTime, enabledModuleNames)),
     await runCheckReportingItsOwnFailure('mail watch', () => findStaleWatchReason(watchStateFilePath, currentTime)),
     await runCheckReportingItsOwnFailure('brief', () => findMissedBriefReasons({ currentTime, timeZone, dataDirectory, stateDirectory, profileDirectory })),
+    await runCheckReportingItsOwnFailure('sign-in', () => findSignInExpiryReason(readClaudeAuthStatus, currentTime, timeZone)),
   ]
   return failures.flat().filter((failure) => failure !== null)
 }

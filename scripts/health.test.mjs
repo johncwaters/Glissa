@@ -45,6 +45,7 @@ async function withHealthFixture(now, testFunction, { createSocket = true } = {}
         {
           now, repositoryRoot, stateDirectory, runtimeDirectory, watchStateFilePath, profileDirectory,
           runCommand: async () => 'Sun 2027-06-13 20:17:00 CDT\n',
+          readClaudeAuthStatus: async () => ({ loggedIn: true, loginExpiresAt: new Date(now.getTime() + 30 * 86_400_000).toISOString() }),
           readChatRecordsFromLog: (options) => withTestEnvironment(
             { GLISSA_CHAT_LOG_DIR: chatLogDirectory },
             () => readChatRecords(options),
@@ -108,6 +109,16 @@ test('health passes with a live socket and recent mail watch', async () => {
   const now = new Date('2027-06-13T18:00:00.000Z')
   await withHealthFixture(now, async (healthInput) => {
     assert.deepEqual(await checkHealth(healthInput), [])
+  })
+})
+
+test('a Claude sign-in ending within 3 days or already signed out fails health', async () => {
+  const now = new Date('2027-06-13T18:00:00.000Z')
+  await withHealthFixture(now, async (healthInput) => {
+    const endingSoon = async () => ({ loggedIn: true, loginExpiresAt: '2027-06-15T17:00:00.000Z' })
+    assert.deepEqual(await checkHealth({ ...healthInput, readClaudeAuthStatus: endingSoon }), ['Claude sign-in ends Tue, Jun 15; run claude auth login'])
+    const signedOut = async () => ({ loggedIn: false })
+    assert.deepEqual(await checkHealth({ ...healthInput, readClaudeAuthStatus: signedOut }), ['Claude is signed out; run claude auth login'])
   })
 })
 

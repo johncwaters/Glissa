@@ -7,7 +7,7 @@ const defaultLogFile = resolveDataPath(process.env, 'logs', 'glissa.jsonl');
 const rotationThresholdBytes = 8 * 1024 * 1024;
 const staleRotationLockAgeMs = 60 * 1000;
 
-function getLogFilePath() {
+export function getLogFilePath() {
   return process.env.GLISSA_LOG_FILE || defaultLogFile;
 }
 

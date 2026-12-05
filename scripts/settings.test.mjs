@@ -9,6 +9,7 @@ const settingsFilePath = fileURLToPath(new URL('../.claude/settings.json', impor
 const runtimeFilePath = fileURLToPath(new URL('../prompts/runtime.md', import.meta.url));
 const pluginMcpFilePath = fileURLToPath(new URL('../.mcp.json', import.meta.url));
 const glissaSettingsFilePath = fileURLToPath(new URL('../systemd/glissa-settings.json', import.meta.url));
+const pluginHooksFilePath = fileURLToPath(new URL('../hooks/hooks.json', import.meta.url));
 
 test('the project and runtime settings allow reading the Telegram inbox', () => {
   const telegramInboxReadRule = 'Read(~/.claude/channels/telegram/inbox/**)';
@@ -16,25 +17,6 @@ test('the project and runtime settings allow reading the Telegram inbox', () => 
   for (const filePath of [settingsFilePath, glissaSettingsFilePath]) {
     assert.ok(readJsonFileSync(filePath).permissions.allow.includes(telegramInboxReadRule));
   }
-});
-
-function keepRuntimeHooks(hooksByEvent) {
-  const runtimeHooksByEvent = {};
-  for (const [eventName, hookGroups] of Object.entries(hooksByEvent)) {
-    const runtimeHookGroups = hookGroups
-      .map((hookGroup) => ({ ...hookGroup, hooks: hookGroup.hooks.filter((hook) => hook.command.includes('$CLAUDE_PROJECT_DIR/hooks/')) }))
-      .filter((hookGroup) => hookGroup.hooks.length > 0);
-    if (runtimeHookGroups.length > 0) runtimeHooksByEvent[eventName] = runtimeHookGroups;
-  }
-  return runtimeHooksByEvent;
-}
-
-test('plugin hooks match the checkout runtime hooks after substituting the plugin root', () => {
-  const projectHooks = keepRuntimeHooks(readJsonFileSync(settingsFilePath).hooks);
-  const pluginHooksPath = fileURLToPath(new URL('../hooks/hooks.json', import.meta.url));
-  const pluginHooks = readJsonFileSync(pluginHooksPath).hooks;
-
-  assert.deepEqual(pluginHooks, JSON.parse(JSON.stringify(projectHooks).replaceAll('$CLAUDE_PROJECT_DIR', '${CLAUDE_PLUGIN_ROOT}')));
 });
 
 test('the delivery doctrine names both inbound image shapes', () => {
@@ -82,18 +64,18 @@ test('the live unit keeps Claude Code auto memory off, so Glissa writes only its
 });
 
 test('both browser tool outcomes record the browse page origin the guard reads', () => {
-  const projectSettings = readJsonFileSync(settingsFilePath);
+  const pluginHooks = readJsonFileSync(pluginHooksFilePath);
 
   for (const hookEventName of ['PostToolUse', 'PostToolUseFailure']) {
-    const originHook = projectSettings.hooks[hookEventName].find((entry) => entry.matcher === 'mcp__browser__.*');
+    const originHook = pluginHooks.hooks[hookEventName].find((entry) => entry.matcher === 'mcp__browser__.*');
 
     assert.match(originHook.hooks[0].command, /hooks\/browse-page-origin\.mjs/, hookEventName);
   }
 });
 
 test('saved Buffer drafts are recorded for the edit gate', () => {
-  const projectSettings = readJsonFileSync(settingsFilePath);
-  const draftRecordHook = projectSettings.hooks.PostToolUse.find((entry) => entry.matcher === 'mcp__buffer__(create_post|edit_post)');
+  const pluginHooks = readJsonFileSync(pluginHooksFilePath);
+  const draftRecordHook = pluginHooks.hooks.PostToolUse.find((entry) => entry.matcher === 'mcp__buffer__(create_post|edit_post)');
 
   assert.match(draftRecordHook.hooks[0].command, /hooks\/record-buffer-draft\.mjs/);
 });

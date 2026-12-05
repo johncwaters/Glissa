@@ -134,7 +134,7 @@ export function findProfileGrammarViolations(fileText) {
   }
   const newestStampedDate = stampedDates.sort().at(-1)
   if (newestStampedDate && updated < newestStampedDate) {
-    violations.push({ line: 1, reason: `Updated date is earlier than newest stamp: ${newestStampedDate}` })
+    violations.push({ line: 1, reason: `Updated date is earlier than newest stamp: ${newestStampedDate}; set the frontmatter line to "updated: ${newestStampedDate}" in this same edit` })
   }
   return violations
 }

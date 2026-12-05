@@ -6,7 +6,7 @@ import { resolveGlissaStateDirectory } from './glissa-state-directory.mjs'
 import { escapeReservedCharacters } from './brief-format.mjs'
 import { addUsageExitCode, isMainModule, nothingToDoExitCode, readProcessStandardInput, runCommandLine, unreadableStateExitCode } from './command-line.mjs'
 import { readJsonFile, withJsonFileLock, writeJsonFileAtomically } from './json-file.mjs'
-import { logEvent } from './log.mjs'
+import { getLogFilePath, logEvent } from './log.mjs'
 import { isPlainObject, validateStringFields } from './object-fields.mjs'
 
 export const usageExitCode = addUsageExitCode
@@ -37,7 +37,10 @@ const commandInputFields = {
   journey: { required: ['from', 'to'], optional: [] },
   prices: { required: ['query'], optional: ['country'] },
   places: { required: ['query'], optional: [] },
+  uber: { required: [], optional: [] },
 }
+const inputlessCommands = new Set(['uber'])
+const uberFareUnitsPerDollar = 100_000
 
 class TravelUsageError extends Error {}
 
@@ -666,7 +669,88 @@ function defaultMapLinkLabel(stops, mode) {
   return `${modeLabel} route: ${stopLabels.join(' → ')}`
 }
 
+function parseJsonLine(line) {
+  try {
+    return JSON.parse(line)
+  } catch {
+    return null
+  }
+}
+
+async function readTextWhenPresent(filePath) {
+  try {
+    return await readFile(filePath, 'utf8')
+  } catch (error) {
+    if (error.code === 'ENOENT') return ''
+    throw error
+  }
+}
+
+async function findSessionTranscriptPath(sessionId, logFilePath) {
+  if (!sessionId) throw new TravelOperationalError('CLAUDE_CODE_SESSION_ID is not set, so this session has no transcript to read', nothingFoundExitCode)
+  for (const candidateLogFilePath of [logFilePath, `${logFilePath}.1`]) {
+    const sessionStart = (await readTextWhenPresent(candidateLogFilePath)).split('\n')
+      .filter((line) => line.includes(sessionId))
+      .map(parseJsonLine)
+      .findLast((record) => record?.event === 'session_start' && record.session_id === sessionId)
+    if (sessionStart?.transcript_path) return sessionStart.transcript_path
+  }
+  throw new TravelOperationalError('No transcript is logged for this session', nothingFoundExitCode)
+}
+
+function describeUberRide(productEstimate) {
+  const etaSeconds = productEstimate.eta?.eta_in_seconds
+  return {
+    name: productEstimate.product?.display_name,
+    seats: productEstimate.product?.capacity,
+    fareLow: Number(productEstimate.fare?.range_fare?.lower) / uberFareUnitsPerDollar,
+    fareHigh: Number(productEstimate.fare?.range_fare?.upper) / uberFareUnitsPerDollar,
+    currency: productEstimate.fare?.currency_code,
+    pickupMinutes: typeof etaSeconds === 'number' ? Math.round(etaSeconds / 60) : null,
+    tripMinutes: Math.round(productEstimate.route?.duration_in_seconds / 60),
+    link: productEstimate.deep_link,
+  }
+}
+
+const uberEstimateToolName = 'mcp__claude_ai_Uber__get_estimates_between_two_locations_claude'
+
+function findNewestUberToolUseId(transcriptRecords) {
+  const toolUses = transcriptRecords.flatMap((record) => (Array.isArray(record?.message?.content) ? record.message.content : []))
+    .filter((contentBlock) => contentBlock?.type === 'tool_use' && contentBlock.name === uberEstimateToolName)
+  return toolUses.at(-1)?.id
+}
+
+export function readLatestUberQuote(transcriptText) {
+  const transcriptRecords = transcriptText.split('\n')
+    .filter((line) => line.includes(uberEstimateToolName) || line.includes('"tool_result"'))
+    .map(parseJsonLine)
+  const newestToolUseId = findNewestUberToolUseId(transcriptRecords)
+  if (!newestToolUseId) return null
+  const resultRecord = transcriptRecords.findLast((record) => Array.isArray(record?.message?.content)
+    && record.message.content.some((contentBlock) => contentBlock?.type === 'tool_result' && contentBlock.tool_use_id === newestToolUseId))
+  if (!resultRecord) return null
+  const uberMeta = resultRecord.mcpMeta?._meta
+  if (!Array.isArray(uberMeta?.ride_estimate?.product_estimates)) {
+    throw new TravelOperationalError('The newest Uber estimate carries no fares in the transcript; Uber or the transcript format may have changed', upstreamExitCode)
+  }
+  return {
+    quotedAt: uberMeta.current_time,
+    origin: uberMeta.origin_text,
+    destination: uberMeta.destination_text,
+    bookingLink: uberMeta.all_product_deep_link,
+    rides: uberMeta.ride_estimate.product_estimates.map(describeUberRide),
+  }
+}
+
+async function readUberQuoteFromTranscriptMcpMeta({ sessionId, logFilePath }) {
+  const transcriptPath = await findSessionTranscriptPath(sessionId, logFilePath)
+  const uberQuote = readLatestUberQuote(await readTextWhenPresent(transcriptPath))
+  if (!uberQuote) throw new TravelOperationalError('No Uber estimate is recorded in this session yet', nothingFoundExitCode)
+  return { output: uberQuote, quotaUsed: 0, resultCount: uberQuote.rides.length }
+}
+
 async function executeTravelCommand(command, travelInput, commandContext) {
+  if (command === 'uber') return readUberQuoteFromTranscriptMcpMeta(commandContext)
   if (command === 'flights') return searchFlights(travelInput, commandContext)
   if (command === 'hotels') return searchHotels(travelInput, commandContext)
   if (command === 'status') return searchFlightStatus(travelInput, commandContext.credentials, commandContext.fetchImplementation)
@@ -690,16 +774,20 @@ export async function runTravelCommand(commandArguments, {
   writeOutput = console.log,
   writeError = console.error,
   readStandardInput = readProcessStandardInput,
+  sessionId = process.env.CLAUDE_CODE_SESSION_ID,
+  logFilePath = getLogFilePath(),
 } = {}) {
   const [command, ...argumentsToParse] = commandArguments
   let secretValues = []
   try {
     if (!Object.hasOwn(commandInputFields, command)) throw new TravelUsageError('Unknown command')
-    if (argumentsToParse.length !== 1 || argumentsToParse[0] !== '--stdin') throw new TravelUsageError(`usage: travel.mjs ${command} --stdin < input.json`)
-    const travelInput = validateCommandInput(command, await readTravelInput(command, readStandardInput), now)
-    const credentials = command === 'maplink' ? {} : await loadTravelCredentials(envFilePath)
+    const isInputless = inputlessCommands.has(command)
+    if (isInputless && argumentsToParse.length !== 0) throw new TravelUsageError(`usage: travel.mjs ${command}`)
+    if (!isInputless && (argumentsToParse.length !== 1 || argumentsToParse[0] !== '--stdin')) throw new TravelUsageError(`usage: travel.mjs ${command} --stdin < input.json`)
+    const travelInput = isInputless ? {} : validateCommandInput(command, await readTravelInput(command, readStandardInput), now)
+    const credentials = command === 'maplink' || isInputless ? {} : await loadTravelCredentials(envFilePath)
     secretValues = Object.values(credentials).filter((credential) => typeof credential === 'string' && credential)
-    const commandResult = await executeTravelCommand(command, travelInput, { credentials, quotaFilePath, now, fetchImplementation })
+    const commandResult = await executeTravelCommand(command, travelInput, { credentials, quotaFilePath, now, fetchImplementation, sessionId, logFilePath })
     const commandExitCode = commandResult.exitCode ?? 0
     writeOutput(JSON.stringify(commandResult.output))
     writeTravelLog(command, commandExitCode, commandResult.quotaUsed, commandResult.resultCount)
