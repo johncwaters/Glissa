@@ -268,6 +268,7 @@ const notionAllowedTools = new Set([
   'notion-show-advanced-analysis-next-steps'
 ]);
 const claudeDocsAllowedTools = new Set(['guide', 'read']);
+const uberAllowedTools = new Set(['get_estimates_between_two_locations_claude']);
 
 const bashToolName = 'Bash';
 const bashCommandFieldName = 'command';
@@ -3291,6 +3292,7 @@ const decidersByConnector = {
   claude_ai_Slack: decideSlackTool,
   claude_ai_Notion: decideNotionTool,
   claude_ai_Claude_Docs: (actionName, toolName) => decideAllowedTool(claudeDocsAllowedTools, actionName, toolName),
+  claude_ai_Uber: (actionName, toolName) => decideAllowedTool(uberAllowedTools, actionName, toolName),
   buffer: decideBufferTool,
   posthog_read: decidePosthogReadTool,
   plugin_telegram_telegram: decideTelegramChannel,
