@@ -29,7 +29,7 @@ const routeProfiles = new Set(['driving-car', 'foot-walking', 'cycling-regular']
 const mapLinkModeDigits = new Map([['driving', 0], ['bicycling', 1], ['walking', 2], ['transit', 3]])
 const credentialRejectionStatuses = new Set([401, 403])
 const commandInputFields = {
-  flights: { required: ['from', 'to', 'date'], optional: ['return', 'currency'] },
+  flights: { required: ['from', 'to', 'date'], optional: ['return', 'currency', 'earliestDepartureHour'] },
   hotels: { required: ['query', 'checkIn', 'checkOut'], optional: ['maxPrice', 'adults', 'currency'] },
   status: { required: ['flight', 'date'], optional: [] },
   route: { required: ['from', 'to'], optional: ['profile', 'country'] },
@@ -161,7 +161,12 @@ function validateFlightInput(travelInput) {
   if (travelInput.return && !isCalendarDate(travelInput.return)) throw new TravelUsageError('Flight return date is invalid')
   if (travelInput.return && travelInput.return < travelInput.date) throw new TravelUsageError('Flight return date cannot be before departure')
   if (travelInput.currency && !/^[A-Z]{3}$/.test(travelInput.currency)) throw new TravelUsageError('Flight currency must be an uppercase three-letter code')
+  if (travelInput.earliestDepartureHour !== undefined && !isHourOfDay(travelInput.earliestDepartureHour)) throw new TravelUsageError('Flight earliestDepartureHour must be a whole hour from 0 to 23')
   return travelInput
+}
+
+function isHourOfDay(hour) {
+  return /^\d{1,2}$/.test(hour) && Number(hour) <= 23
 }
 
 function validateHotelInput(travelInput) {
@@ -370,6 +375,7 @@ async function runSerpApiSearch(engine, searchParameters, trimResponse, { apiKey
 async function searchFlights(flightInput, commandContext) {
   const apiKey = requireCredential(commandContext.credentials, 'serpApiKey', 'flights')
   const isRoundTrip = Boolean(flightInput.return)
+  const departureHourRange = flightInput.earliestDepartureHour === undefined ? undefined : `${Number(flightInput.earliestDepartureHour)},23`
   const { entries, quotaUsed } = await runSerpApiSearch('google_flights', {
     departure_id: flightInput.from,
     arrival_id: flightInput.to,
@@ -377,6 +383,8 @@ async function searchFlights(flightInput, commandContext) {
     return_date: flightInput.return,
     type: isRoundTrip ? '1' : '2',
     currency: flightInput.currency || undefined,
+    outbound_times: departureHourRange,
+    return_times: isRoundTrip ? departureHourRange : undefined,
   }, trimFlights, { apiKey, quotaFilePath: commandContext.quotaFilePath, now: commandContext.now, fetchImplementation: commandContext.fetchImplementation })
   const output = isRoundTrip ? { trip: 'round-trip', legs_shown: 'outbound', flights: entries } : { trip: 'one-way', flights: entries }
   return { output, quotaUsed, resultCount: entries.length }
