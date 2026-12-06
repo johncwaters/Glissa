@@ -23,22 +23,52 @@ function isValidIsoTimestamp(timestamp) {
   return !Number.isNaN(new Date(timestamp).getTime())
 }
 
+const flightDesignatorPattern = /^[A-Z0-9]{2,3}\d{1,4}$/
+const departureTimePattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})$/
+const pollingLeadMs = 4 * 3_600_000
+const trackingEndsAfterDepartureMs = 24 * 3_600_000
+const maxTrackedFlights = 20
+const reportableDepartureShiftMs = 30 * 60_000
+const landedStatusPattern = /arriv|landed/i
+
+function isTrackedFlight(trackedFlight) {
+  return isPlainObject(trackedFlight)
+    && flightDesignatorPattern.test(trackedFlight.flight)
+    && isValidDepartureTime(trackedFlight.departsAt)
+    && (trackedFlight.reported === null || isPlainObject(trackedFlight.reported))
+}
+
+function isValidDepartureTime(departsAt) {
+  return typeof departsAt === 'string' && departureTimePattern.test(departsAt) && !Number.isNaN(new Date(departsAt).getTime())
+}
+
 function validateWatchState(watchState) {
   if (!isPlainObject(watchState) || !isPlainObject(watchState.accounts)) throw new WatchStateError('Watch state is invalid')
   for (const accountState of Object.values(watchState.accounts)) {
     if (!isPlainObject(accountState) || !isValidIsoTimestamp(accountState.checkedAt)) throw new WatchStateError('Watch state is invalid')
   }
-  return { accounts: watchState.accounts }
+  const trackedFlights = watchState.flights ?? []
+  const pendingFlightChanges = watchState.pendingFlightChanges ?? []
+  if (!Array.isArray(trackedFlights) || !trackedFlights.every(isTrackedFlight) || !Array.isArray(pendingFlightChanges)) throw new WatchStateError('Watch state is invalid')
+  return { accounts: watchState.accounts, flights: trackedFlights, pendingFlightChanges }
 }
 
 export async function readWatchState(watchStateFilePath) {
   try {
     return validateWatchState(await readJsonFile(watchStateFilePath))
   } catch (error) {
-    if (error?.code === 'ENOENT') return { accounts: {} }
+    if (error?.code === 'ENOENT') return { accounts: {}, flights: [], pendingFlightChanges: [] }
     if (error instanceof WatchStateError) throw error
     throw new WatchStateError('Watch state cannot be read')
   }
+}
+
+function writeWatchStateFile(watchStateFilePath, { accounts, flights, pendingFlightChanges }) {
+  return writeJsonFileAtomically(watchStateFilePath, {
+    accounts,
+    ...(flights.length > 0 ? { flights } : {}),
+    ...(pendingFlightChanges.length > 0 ? { pendingFlightChanges } : {}),
+  })
 }
 
 async function withWatchStateLock(watchStateFilePath, runInsideLock) {
@@ -96,7 +126,7 @@ async function showCursor(argumentsToParse, watchStateFilePath, now, writeOutput
     seedAccounts.forEach((account) => {
       if (!Object.hasOwn(watchState.accounts, account)) watchState.accounts[account] = { checkedAt: seedCheckedAt }
     })
-    await writeJsonFileAtomically(watchStateFilePath, watchState)
+    await writeWatchStateFile(watchStateFilePath, watchState)
     writeOutput(formatCursorOutput(watchState))
     return 0
   })
@@ -113,8 +143,100 @@ async function advanceCursor(argumentsToParse, watchStateFilePath, readStandardI
   return withWatchStateLock(watchStateFilePath, async () => {
     const watchState = await readWatchState(watchStateFilePath)
     watchState.accounts[account] = { checkedAt }
-    await writeJsonFileAtomically(watchStateFilePath, watchState)
+    await writeWatchStateFile(watchStateFilePath, watchState)
     return 0
+  })
+}
+
+function readTrackInput(watchInput) {
+  if (Object.keys(watchInput).length !== 2 || !flightDesignatorPattern.test(watchInput.flight) || !isValidDepartureTime(watchInput.departsAt)) throw new WatchUsageError('track requires flight as an airline designator and number such as DAL1234, and departsAt as a local time with its offset')
+  return watchInput
+}
+
+async function trackFlight(argumentsToParse, watchStateFilePath, readStandardInput) {
+  parseStandardInputArguments(argumentsToParse, 'track')
+  const { flight, departsAt } = readTrackInput(await readStandardInputObject(readStandardInput))
+  return withWatchStateLock(watchStateFilePath, async () => {
+    const watchState = await readWatchState(watchStateFilePath)
+    const isAlreadyTracked = watchState.flights.some((trackedFlight) => trackedFlight.flight === flight && trackedFlight.departsAt.slice(0, 10) === departsAt.slice(0, 10))
+    if (!isAlreadyTracked && watchState.flights.length >= maxTrackedFlights) throw new WatchUsageError(`track holds at most ${maxTrackedFlights} flights`)
+    if (!isAlreadyTracked) watchState.flights.push({ flight, departsAt, reported: null })
+    await writeWatchStateFile(watchStateFilePath, watchState)
+    return 0
+  })
+}
+
+async function takeFlightChanges(argumentsToParse, watchStateFilePath, writeOutput) {
+  if (argumentsToParse.length > 0) throw new WatchUsageError('usage: watch.mjs flight-changes')
+  return withWatchStateLock(watchStateFilePath, async () => {
+    const watchState = await readWatchState(watchStateFilePath)
+    writeOutput(JSON.stringify({ changes: watchState.pendingFlightChanges }))
+    if (watchState.pendingFlightChanges.length === 0) return 0
+    watchState.pendingFlightChanges = []
+    await writeWatchStateFile(watchStateFilePath, watchState)
+    return 0
+  })
+}
+
+function isDueForPolling(trackedFlight, now) {
+  return now.getTime() >= new Date(trackedFlight.departsAt).getTime() - pollingLeadMs
+}
+
+function readReportedDeparture(flightStatus) {
+  return { estimatedOut: flightStatus.estimated_out ?? flightStatus.scheduled_out ?? null, gate: flightStatus.gate_origin ?? null, cancelled: flightStatus.cancelled === true }
+}
+
+function hasDepartureShifted(earlierEstimate, laterEstimate) {
+  if (earlierEstimate === null || laterEstimate === null) return false
+  return Math.abs(new Date(laterEstimate).getTime() - new Date(earlierEstimate).getTime()) >= reportableDepartureShiftMs
+}
+
+function readBaseline(trackedFlight, flightStatus) {
+  return trackedFlight.reported ?? { estimatedOut: flightStatus.scheduled_out ?? null, gate: null, cancelled: false }
+}
+
+function findReportableChanges(previous, current) {
+  return [
+    current.cancelled && !previous.cancelled ? 'cancelled' : null,
+    hasDepartureShifted(previous.estimatedOut, current.estimatedOut) ? 'delayed' : null,
+    previous.gate !== null && current.gate !== null && previous.gate !== current.gate ? 'gate' : null,
+  ].filter(Boolean)
+}
+
+function isTrackedFlightDone(flightStatus) {
+  return landedStatusPattern.test(flightStatus.status ?? '')
+}
+
+function isTrackingOver(trackedFlight, now) {
+  return now.getTime() > new Date(trackedFlight.departsAt).getTime() + trackingEndsAfterDepartureMs
+}
+
+export async function pollTrackedFlights({ watchStateFilePath = getWatchStateFilePath(), now = new Date(), readFlightStatus }) {
+  const watchStateBeforePolling = await readWatchState(watchStateFilePath)
+  const flightsDueForPolling = watchStateBeforePolling.flights.filter((trackedFlight) => isDueForPolling(trackedFlight, now) && !isTrackingOver(trackedFlight, now))
+  const hasExpiredFlight = watchStateBeforePolling.flights.some((trackedFlight) => isTrackingOver(trackedFlight, now))
+  if (flightsDueForPolling.length === 0 && !hasExpiredFlight) return watchStateBeforePolling.pendingFlightChanges.length > 0
+  const flightStatusByKey = new Map()
+  for (const trackedFlight of flightsDueForPolling) {
+    const flightStatus = await readFlightStatus(trackedFlight.flight, trackedFlight.departsAt)
+    if (flightStatus) flightStatusByKey.set(`${trackedFlight.flight} ${trackedFlight.departsAt}`, flightStatus)
+  }
+  return withWatchStateLock(watchStateFilePath, async () => {
+    const watchState = await readWatchState(watchStateFilePath)
+    watchState.flights = watchState.flights.flatMap((trackedFlight) => {
+      const flightStatus = flightStatusByKey.get(`${trackedFlight.flight} ${trackedFlight.departsAt}`)
+      if (isTrackingOver(trackedFlight, now)) return []
+      if (!flightStatus) return [trackedFlight]
+      if (isTrackedFlightDone(flightStatus)) return []
+      const previous = readBaseline(trackedFlight, flightStatus)
+      const current = readReportedDeparture(flightStatus)
+      const changes = findReportableChanges(previous, current)
+      if (changes.length === 0) return [{ ...trackedFlight, reported: { ...previous, gate: previous.gate ?? current.gate } }]
+      watchState.pendingFlightChanges.push({ flight: trackedFlight.flight, departsAt: trackedFlight.departsAt, changes, status: flightStatus })
+      return [{ ...trackedFlight, reported: current }]
+    })
+    await writeWatchStateFile(watchStateFilePath, watchState)
+    return watchState.pendingFlightChanges.length > 0
   })
 }
 
@@ -123,6 +245,8 @@ export async function runWatchCommand(commandArguments, { watchStateFilePath = g
   try {
     if (command === 'cursor') return await showCursor(argumentsToParse, watchStateFilePath, now, writeOutput)
     if (command === 'advance') return await advanceCursor(argumentsToParse, watchStateFilePath, readStandardInput)
+    if (command === 'track') return await trackFlight(argumentsToParse, watchStateFilePath, readStandardInput)
+    if (command === 'flight-changes') return await takeFlightChanges(argumentsToParse, watchStateFilePath, writeOutput)
     throw new WatchUsageError('Unknown command')
   } catch (error) {
     if (error instanceof WatchUsageError) {

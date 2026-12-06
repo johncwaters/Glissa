@@ -10,7 +10,7 @@ import { eveningBriefWindow, getLocalDateAndMinutes, morningBriefWindow, resolve
 import { getProfileDirectory } from './profile.mjs'
 import { resolveDataPath, resolveRepositoryPath } from './repository-path.mjs'
 import { getDueTasks, getTaskFilePath } from './tasks.mjs'
-import { getWatchStateFilePath, readWatchState, runWatchCommand } from './watch.mjs'
+import { getWatchStateFilePath, pollTrackedFlights, readWatchState, runWatchCommand } from './watch.mjs'
 import {
   acceptedDispatchAnswer,
   alreadyQueuedDispatchAnswer,
@@ -42,6 +42,8 @@ async function wasBriefDispatchedOnLocalDate({ mode, localCalendarDate, profileD
 
 const executeFile = promisify(execFile)
 const mailSearchTimeoutMs = 60_000
+const flightStatusTimeoutMs = 60_000
+const sameFlightWindowMs = 6 * 3_600_000
 const situationMaximumAgeMs = 86_400_000
 
 async function readModifiedTimeMs(filePath) {
@@ -80,7 +82,44 @@ async function advanceWatchCursorWithoutNewMail({ accountAlias, checkedAt, envir
   if (exitCode !== 0) throw new Error(`watch advance exited ${exitCode}`)
 }
 
+function findStatusNearestDeparture(flightStatuses, departsAt) {
+  const departureMs = new Date(departsAt).getTime()
+  const distanceFromDeparture = (flightStatus) => Math.abs(new Date(flightStatus.scheduled_out).getTime() - departureMs)
+  return flightStatuses
+    .filter((flightStatus) => typeof flightStatus?.scheduled_out === 'string' && distanceFromDeparture(flightStatus) <= sameFlightWindowMs)
+    .sort((firstStatus, secondStatus) => distanceFromDeparture(firstStatus) - distanceFromDeparture(secondStatus))[0] ?? null
+}
+
+async function readFlightStatusFromTravel({ environment, flight, departsAt }) {
+  const travelCommand = environment.GLISSA_TRAVEL_COMMAND
+  const [command, commandArguments] = travelCommand ? [travelCommand, ['status', '--stdin']] : [process.execPath, [resolveRepositoryPath('scripts', 'travel.mjs'), 'status', '--stdin']]
+  try {
+    const statusRun = executeFile(command, commandArguments, { env: environment, timeout: flightStatusTimeoutMs })
+    statusRun.child.stdin.end(JSON.stringify({ flight, date: new Date(departsAt).toISOString().slice(0, 10) }))
+    const { stdout } = await statusRun
+    const flightStatuses = JSON.parse(stdout).flights
+    return Array.isArray(flightStatuses) ? findStatusNearestDeparture(flightStatuses, departsAt) : null
+  } catch (error) {
+    logEvent('dispatch', 'flight_status_failed', { flight, reason: String(error?.code ?? error?.message ?? 'unknown') })
+    return null
+  }
+}
+
+async function hasTrackedFlightChange({ environment, now }) {
+  try {
+    return await pollTrackedFlights({
+      watchStateFilePath: getWatchStateFilePath(environment),
+      now,
+      readFlightStatus: (flight, departsAt) => readFlightStatusFromTravel({ environment, flight, departsAt }),
+    })
+  } catch (error) {
+    logEvent('dispatch', 'flight_poll_failed', { reason: String(error?.code ?? error?.message ?? 'unknown') })
+    return false
+  }
+}
+
 async function hasWatchWorkForSession({ environment, now }) {
+  const hasFlightChange = await hasTrackedFlightChange({ environment, now })
   let accountAliases
   let watchState
   try {
@@ -104,7 +143,7 @@ async function hasWatchWorkForSession({ environment, now }) {
       logEvent('dispatch', 'watch_check_failed', { account: accountAlias, reason: String(error?.code ?? error?.message ?? 'unknown') })
     }
   }
-  if (hasNewMail) return true
+  if (hasNewMail || hasFlightChange) return true
   try {
     return await isSituationPruningDue({ environment, now })
   } catch {

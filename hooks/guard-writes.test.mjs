@@ -2025,6 +2025,27 @@ test('denies a gog calendar delete outside a turn the operator started', () => {
   assert.match(decision.reason, /only a turn the operator started removes one/);
 });
 
+test('allows a timer turn to delete only a single plain event Glissa titled as a hold', () => {
+  const holdDelete = { operatorStartedTurn: false, operatorMessageText: '', eventSummary: 'Hold: DL 1234 ABC123' };
+  assert.deepEqual(decideBashCommandText(plainDeleteCommand, holdDelete), { allow: true });
+  for (const [label, overrides, commandText] of [
+    ['operator event', { eventSummary: 'Dentist' }, plainDeleteCommand],
+    ['hold word inside title', { eventSummary: 'Dentist Hold: x' }, plainDeleteCommand],
+    ['repeating hold', { eventRecurrence: 'master' }, plainDeleteCommand],
+    ['repeating hold occurrence', { eventRecurrence: 'occurrence' }, plainDeleteCommand],
+    ['scoped delete', {}, `${plainDeleteCommand} --scope single --original-start 2027-03-02T08:00:00+01:00`],
+    ['unreadable title', { eventSummary: null }, plainDeleteCommand]
+  ]) {
+    const decision = decideBashCommandText(commandText, { ...holdDelete, ...overrides });
+    assert.equal(decision.allow, false, label);
+    assert.match(decision.reason, /only a turn the operator started removes one/, label);
+  }
+  const retitleCommand = plainDeleteCommand.replace(' delete ', ' update ').replace(' --force', '') + ' --summary "Hold: x"';
+  assert.match(decideBashCommandText(retitleCommand, { ...holdDelete, eventSummary: 'Dentist' }).reason, /only a turn the operator started may title an existing event Hold:/);
+  assert.deepEqual(decideBashCommandText(retitleCommand, holdDelete), { allow: true });
+  assert.deepEqual(decideBashCommandText(retitleCommand, { ...holdDelete, eventSummary: 'Dentist', operatorStartedTurn: true, operatorMessageText: 'rename it' }), { allow: true });
+});
+
 test('allows a gog calendar delete on each of the words that ask for a removal', () => {
   ['delete it', 'remove it', 'cancel it', 'drop it', 'clear it', 'trash it', 'get rid of it'].forEach((removalWords) => {
     const decision = decideBashCommandText(

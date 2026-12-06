@@ -2020,6 +2020,8 @@ function decideGogCalendarEventWrite(toolName, calendarActionName, targetWords, 
   }
   const sendUpdatesDecision = decideGogSendUpdates(toolName, flagValuesByName, decideGogInviteMail);
   if (!sendUpdatesDecision.allow) return sendUpdatesDecision;
+  const holdRetitleDecision = decideHoldRetitle(toolName, calendarActionName, targetWords, flagValuesByName, context);
+  if (!holdRetitleDecision.allow) return holdRetitleDecision;
   const publicVisibility = readGogFlagValues(flagValuesByName, gogVisibilityFlagName).find(
     (visibilityValue) => String(visibilityValue).toLowerCase() === forbiddenEventVisibility
   );
@@ -2129,6 +2131,28 @@ function decideGogCalendarDeleteScope(toolName, targetWords, flagValuesByName, c
   return decideSeriesMasterWithNoScope(toolName, context);
 }
 
+const glissaHoldTitlePrefix = 'Hold:';
+
+function decideHoldRetitle(toolName, calendarActionName, targetWords, flagValuesByName, context) {
+  if (calendarActionName !== gogCalendarUpdateAction) return { allow: true };
+  const isRetitledAsHold = readGogFlagValues(flagValuesByName, 'summary').some((summaryValue) => String(summaryValue).trim().startsWith(glissaHoldTitlePrefix));
+  if (!isRetitledAsHold || context.isOperatorStartedTurn?.(context.transcriptPath) !== false) return { allow: true };
+  const targetEventSummary = readTargetEventSummary(context, flagValuesByName, targetWords);
+  if (targetEventSummary !== null && targetEventSummary.startsWith(glissaHoldTitlePrefix)) return { allow: true };
+  return denyWithReason(
+    `Write policy denies ${toolName}: only a turn the operator started may title an existing event ${glissaHoldTitlePrefix}, because that title lets a timer turn delete it.`
+  );
+}
+
+function decideGlissaHoldDelete(toolName, targetWords, flagValuesByName, context, operatorTurnDenial) {
+  if (context.isOperatorStartedTurn?.(context.transcriptPath) !== false) return operatorTurnDenial;
+  if (readGogFlagValues(flagValuesByName, gogScopeFlagName).length > 0) return operatorTurnDenial;
+  const targetEventSummary = readTargetEventSummary(context, flagValuesByName, targetWords);
+  if (targetEventSummary === null || !targetEventSummary.startsWith(glissaHoldTitlePrefix)) return operatorTurnDenial;
+  if (readEventRecurrence(context, flagValuesByName, targetWords) !== plainEventRecurrence) return operatorTurnDenial;
+  return { allow: true };
+}
+
 function decideGogCalendarDelete(toolName, targetWords, flagValuesByName, context) {
   const targetDecision = decideCalendarIdAllowed(toolName, targetWords[0], readAllowedCalendarIds(context));
   if (!targetDecision.allow) return targetDecision;
@@ -2137,9 +2161,9 @@ function decideGogCalendarDelete(toolName, targetWords, flagValuesByName, contex
   const operatorTurnDecision = decideOperatorStartedTurn(
     context,
     `Write policy denies ${toolName}: the delete removes an event and the guard cannot tell who started this turn.`,
-    `Write policy denies ${toolName}: the delete removes an event, and only a turn the operator started removes one.`
+    `Write policy denies ${toolName}: the delete removes an event, and only a turn the operator started removes one, except a single plain event titled ${glissaHoldTitlePrefix}.`
   );
-  if (!operatorTurnDecision.allow) return operatorTurnDecision;
+  if (!operatorTurnDecision.allow) return decideGlissaHoldDelete(toolName, targetWords, flagValuesByName, context, operatorTurnDecision);
   const deleteAskedDecision = decideCalendarDeleteAsked(toolName, context, () =>
     readTargetEventSummary(context, flagValuesByName, targetWords)
   );

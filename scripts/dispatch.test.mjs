@@ -109,11 +109,12 @@ test('tasks with a due task dispatches as before', async () => {
   })
 })
 
-test('a watch tick wakes the session only for new mail or a situation file behind the task ledger, and advances only accounts whose search came back empty', async () => {
+test('a watch tick wakes the session only for new mail, a situation file behind the task ledger, or a tracked flight change, and advances only accounts whose search came back empty', async () => {
   await withTemporaryDirectory('glissa-dispatch-', async (temporaryDirectory) => {
     const socketPath = join(temporaryDirectory, 'dispatch.sock')
     const watchStateFilePath = join(temporaryDirectory, 'watch-state.json')
     const mailSearchCommandPath = join(temporaryDirectory, 'mail-search.sh')
+    const travelCommandPath = join(temporaryDirectory, 'travel.sh')
     const taskFilePath = join(temporaryDirectory, 'tasks.json')
     const situationFilePath = join(temporaryDirectory, 'context', 'situation.md')
     await mkdir(join(temporaryDirectory, 'context'))
@@ -135,7 +136,7 @@ test('a watch tick wakes the session only for new mail or a situation file behin
     const dispatchWatch = () => captureTestCommand(process.execPath, [dispatchScriptPath, 'watch'], {
       env: {
         ...process.env, GLISSA_CONFIG_DIR: temporaryDirectory, GLISSA_RUNTIME_DIR: temporaryDirectory, GLISSA_LOG_FILE: join(temporaryDirectory, 'glissa.jsonl'),
-        GLISSA_WATCH_STATE_FILE: watchStateFilePath, GLISSA_MAIL_SEARCH_COMMAND: mailSearchCommandPath,
+        GLISSA_WATCH_STATE_FILE: watchStateFilePath, GLISSA_MAIL_SEARCH_COMMAND: mailSearchCommandPath, GLISSA_TRAVEL_COMMAND: travelCommandPath,
         GLISSA_DATA_DIR: temporaryDirectory, GLISSA_TASKS_FILE: taskFilePath,
       },
     })
@@ -166,6 +167,30 @@ test('a watch tick wakes the session only for new mail or a situation file behin
       await writeFile(taskFilePath, JSON.stringify({ tasks: [] }))
       assert.equal((await dispatchWatch()).exitCode, 0)
       assert.equal(connectionCount, 2)
+
+      await writeFile(situationFilePath, '')
+      const departsAt = new Date(Date.now() + 3_600_000).toISOString().replace(/\.\d+Z$/, 'Z')
+      const writeFlightStatus = (fields) => writeFile(travelCommandPath, `#!/bin/sh\ncat > /dev/null\necho '${JSON.stringify({ flights: [{ flight: 'DAL1234', scheduled_out: departsAt, ...fields }] })}'\n`, { mode: 0o755 })
+      const readWatchFile = async () => JSON.parse(await readFile(watchStateFilePath, 'utf8'))
+      await writeFile(watchStateFilePath, JSON.stringify({ ...(await readWatchFile()), flights: [{ flight: 'DAL1234', departsAt, reported: null }] }))
+      const writeDelayedBy = (delayMinutes) => writeFlightStatus({ status: 'Scheduled', estimated_out: new Date(Date.parse(departsAt) + delayMinutes * 60_000).toISOString(), gate_origin: 'B4', cancelled: false })
+      await writeDelayedBy(20)
+      assert.equal((await dispatchWatch()).exitCode, 0)
+      assert.equal(connectionCount, 2)
+      await writeDelayedBy(40)
+      assert.equal((await dispatchWatch()).exitCode, 0)
+      assert.equal(connectionCount, 3)
+      assert.deepEqual((await readWatchFile()).pendingFlightChanges.map(({ changes }) => changes), [['delayed']])
+      assert.equal((await dispatchWatch()).exitCode, 0)
+      assert.equal(connectionCount, 4)
+      const takenChanges = await captureTestCommand(process.execPath, [new URL('./watch.mjs', import.meta.url).pathname, 'flight-changes'], { env: { ...process.env, GLISSA_WATCH_STATE_FILE: watchStateFilePath } })
+      assert.equal(JSON.parse(takenChanges.stdout).changes.length, 1)
+      assert.equal((await dispatchWatch()).exitCode, 0)
+      assert.equal(connectionCount, 4)
+      await writeFlightStatus({ status: 'Arrived / Gate Arrival', cancelled: false })
+      assert.equal((await dispatchWatch()).exitCode, 0)
+      assert.equal(connectionCount, 4)
+      assert.equal((await readWatchFile()).flights, undefined)
     } finally {
       await closeServer(server)
     }
