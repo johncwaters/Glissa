@@ -82,6 +82,14 @@ async function advanceWatchCursorWithoutNewMail({ accountAlias, checkedAt, envir
   if (exitCode !== 0) throw new Error(`watch advance exited ${exitCode}`)
 }
 
+async function seedWatchCursors({ accountAliases, environment }) {
+  const exitCode = await runWatchCommand(['cursor', '--json', ...accountAliases.flatMap((accountAlias) => ['--seed', accountAlias])], {
+    watchStateFilePath: getWatchStateFilePath(environment),
+    writeOutput: () => {},
+  })
+  if (exitCode !== 0) throw new Error(`watch cursor exited ${exitCode}`)
+}
+
 function findStatusNearestDeparture(flightStatuses, departsAt) {
   const departureMs = new Date(departsAt).getTime()
   const distanceFromDeparture = (flightStatus) => Math.abs(new Date(flightStatus.scheduled_out).getTime() - departureMs)
@@ -128,7 +136,15 @@ async function hasWatchWorkForSession({ environment, now }) {
   } catch {
     return true
   }
-  if (accountAliases.some((accountAlias) => !Object.hasOwn(watchState.accounts, accountAlias))) return true
+  const unseededAccountAliases = accountAliases.filter((accountAlias) => !Object.hasOwn(watchState.accounts, accountAlias))
+  if (unseededAccountAliases.length > 0) {
+    try {
+      await seedWatchCursors({ accountAliases: unseededAccountAliases, environment })
+      watchState = await readWatchState(getWatchStateFilePath(environment))
+    } catch {
+      return true
+    }
+  }
   const checkedAt = now.toISOString()
   let hasNewMail = false
   for (const accountAlias of accountAliases) {

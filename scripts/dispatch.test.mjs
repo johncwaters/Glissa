@@ -141,8 +141,13 @@ test('a watch tick wakes the session only for new mail, a situation file behind 
       },
     })
     try {
-      await writeWatchState()
+      await writeFile(watchStateFilePath, JSON.stringify({ accounts: { personal: { checkedAt: cursorCheckedAt } } }))
       await writeMailSearchAnswers({ personal: "echo '[]'", 'side-project': "echo '[]'" })
+      assert.equal((await dispatchWatch()).exitCode, 0)
+      assert.equal(connectionCount, 0)
+      assert.ok(Object.hasOwn(await readCheckedAtByAccount(), 'side-project'))
+
+      await writeWatchState()
       assert.equal((await dispatchWatch()).exitCode, 0)
       assert.equal(connectionCount, 0)
       const idleCheckedAtByAccount = await readCheckedAtByAccount()
