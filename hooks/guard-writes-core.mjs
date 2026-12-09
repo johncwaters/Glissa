@@ -197,7 +197,25 @@ const forbiddenEventVisibility = 'public';
 const silentNotificationLevel = 'NONE';
 const everyGuestNotificationLevel = 'ALL';
 
-const slackAllowedTools = new Set(['authenticate', 'complete_authentication']);
+const slackAllowedTools = new Set([
+  'authenticate',
+  'complete_authentication',
+  'slack_read_channel',
+  'slack_read_thread',
+  'slack_read_canvas',
+  'slack_read_file',
+  'slack_read_list',
+  'slack_read_list_comments',
+  'slack_read_user_profile',
+  'slack_search_channels',
+  'slack_search_public',
+  'slack_search_public_and_private',
+  'slack_search_users',
+  'slack_list_user_channels',
+  'slack_list_channel_members',
+  'slack_get_reactions',
+  'slack_search_emojis'
+]);
 
 const gogAllowedTools = new Set([
   'gmail_search',

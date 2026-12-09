@@ -704,13 +704,16 @@ test('denies replying to a Calendar invite', () => {
   assert.equal(decideToolPermission('mcp__claude_ai_Google_Calendar__respond_to_event').allow, false);
 });
 
-test('allows Slack authentication tools', () => {
+test('allows Slack authentication and read tools', () => {
   assert.deepEqual(decideToolPermission('mcp__claude_ai_Slack__authenticate'), { allow: true });
+  assert.deepEqual(decideToolPermission('mcp__claude_ai_Slack__slack_search_public_and_private'), { allow: true });
+  assert.deepEqual(decideToolPermission('mcp__claude_ai_Slack__slack_read_thread'), { allow: true });
 });
 
-test('denies every other Slack tool', () => {
-  assert.equal(decideToolPermission('mcp__claude_ai_Slack__search_messages').allow, false);
-  assert.equal(decideToolPermission('mcp__claude_ai_Slack__send_message').allow, false);
+test('denies every Slack write tool', () => {
+  for (const slackWriteTool of ['slack_send_message', 'slack_send_message_draft', 'slack_schedule_message', 'slack_add_reaction', 'slack_create_canvas', 'slack_update_list_record', 'slack_get_file_upload_url']) {
+    assert.equal(decideToolPermission(`mcp__claude_ai_Slack__${slackWriteTool}`).allow, false, slackWriteTool);
+  }
 });
 
 test('allows Notion, Claude Docs, and Uber read-only tools', () => {
