@@ -96,7 +96,7 @@ const seatHousekeepingPhrasePattern = /\b(?:pick|picks|picking|picked|choose|cho
 
 const seatHousekeepingNounPhrasePattern = /\bseat\s+(?:selection|assignment|upgrade|change|pick)s?\b/i
 
-const dailyBriefFileNamePattern = /^\d{4}-\d{2}-\d{2}(?:-unsent|-evening)?\.md$/
+const dailyBriefFileNamePattern = /^\d{4}-\d{2}-\d{2}(?:-unsent|-evening|-\d{4})?\.md$/
 
 export function parseItemDateToken(lineText) {
   const urgencyMatch = urgencyLevelPattern.exec(lineText)

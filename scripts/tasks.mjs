@@ -345,6 +345,13 @@ async function recheckTaskInLedger({ id, reported }, taskFilePath, writeOutput) 
   await writeJsonFileAtomically(taskFilePath, ledger)
 }
 
+export async function getLatestTaskDoneTimeMs(taskFilePath = getTaskFilePath()) {
+  const ledger = await readLedger(taskFilePath)
+  const doneTimesMs = ledger.tasks.filter((task) => task.status === 'done' && task.doneAt).map((task) => Date.parse(task.doneAt)).filter(Number.isFinite)
+  if (doneTimesMs.length === 0) return null
+  return Math.max(...doneTimesMs)
+}
+
 export async function getDueTasks(taskFilePath = getTaskFilePath(), now = new Date()) {
   const ledger = await readLedger(taskFilePath)
   return sortTasks(ledger.tasks.filter((task) => task.status === 'open' && task.due && !task.notifiedAt && new Date(task.due) <= now))

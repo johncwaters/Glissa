@@ -10,7 +10,7 @@ import { logEvent } from './log.mjs'
 import { getLocalDateAndMinutes, resolveOperatorTimeZone, surfaceWindow } from './operator-time-zone.mjs'
 import { getProfileDirectory, parseProfileLine } from './profile.mjs'
 import { resolveDataPath, resolveRepositoryPath } from './repository-path.mjs'
-import { getDueTasks, getTaskFilePath } from './tasks.mjs'
+import { getDueTasks, getLatestTaskDoneTimeMs, getTaskFilePath } from './tasks.mjs'
 import { getWatchStateFilePath, pollTrackedFlights, readWatchState, runWatchCommand } from './watch.mjs'
 import {
   acceptedDispatchAnswer,
@@ -55,8 +55,8 @@ async function isSituationPruningDue({ environment, now }) {
   const situationModifiedTimeMs = await readModifiedTimeMs(resolveDataPath(environment, 'context', 'situation.md'))
   if (situationModifiedTimeMs === null) return true
   if (now.getTime() - situationModifiedTimeMs > situationMaximumAgeMs) return true
-  const taskLedgerModifiedTimeMs = await readModifiedTimeMs(getTaskFilePath(environment))
-  return taskLedgerModifiedTimeMs !== null && taskLedgerModifiedTimeMs > situationModifiedTimeMs
+  const latestTaskDoneTimeMs = await getLatestTaskDoneTimeMs(getTaskFilePath(environment))
+  return latestTaskDoneTimeMs !== null && latestTaskDoneTimeMs > situationModifiedTimeMs
 }
 
 const ignoredMailSendersFieldName = 'Ignored mail senders'

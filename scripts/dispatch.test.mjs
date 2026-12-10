@@ -102,7 +102,7 @@ test('tasks with a due task dispatches as before', async () => {
   })
 })
 
-test('a watch tick wakes the session only for new mail, a situation file behind the task ledger, or a tracked flight change, and advances only accounts whose search came back empty', async () => {
+test('a watch tick wakes the session only for new mail, a task closed after the situation file was written, or a tracked flight change, and advances only accounts whose search came back empty', async () => {
   await withTemporaryDirectory('glissa-dispatch-', async (temporaryDirectory) => {
     const socketPath = join(temporaryDirectory, 'dispatch.sock')
     const watchStateFilePath = join(temporaryDirectory, 'watch-state.json')
@@ -177,7 +177,11 @@ test('a watch tick wakes the session only for new mail, a situation file behind 
       assert.ok((await readLoggedEvents(join(temporaryDirectory, 'glissa.jsonl'))).some(({ event, account }) => event === 'watch_check_failed' && account === 'side-project'))
 
       await writeMailSearchAnswers({ personal: "echo '[]'", 'side-project': "echo '[]'" })
-      await writeFile(taskFilePath, JSON.stringify({ tasks: [] }))
+      const remindedTask = { id: 'abcd', title: 'Call the bank', kind: 'todo', status: 'open', due: null, source: null, notes: '', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: new Date().toISOString(), notifiedAt: new Date().toISOString(), checkedInAt: null, doneAt: null }
+      await writeFile(taskFilePath, JSON.stringify({ tasks: [remindedTask] }))
+      assert.equal((await dispatchWatch()).exitCode, 0)
+      assert.equal(connectionCount, 1)
+      await writeFile(taskFilePath, JSON.stringify({ tasks: [{ ...remindedTask, status: 'done', doneAt: new Date().toISOString() }] }))
       assert.equal((await dispatchWatch()).exitCode, 0)
       assert.equal(connectionCount, 2)
 

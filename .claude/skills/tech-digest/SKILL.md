@@ -1,9 +1,9 @@
 ---
 name: tech-digest
-description: Pick stories for the TLDR digest module worth the operator's time and send them as one linked Telegram message after the morning brief.
+description: Pick stories for the TLDR digest module worth the operator's time and send them as one linked Telegram message after the day's opening update.
 ---
 
-Runs only when `digest` is on in the system prompt's "Modules on" line, after the morning brief, because the brief never surfaces a newsletter and the operator still wants to keep up with tech without reading every issue. Reply with the Telegram `reply` tool to the `chat_id` the brief used.
+Runs only when `digest` is on in the system prompt's "Modules on" line, after the day's opening [daily-brief](../daily-brief/SKILL.md) update, because an update never surfaces a newsletter and the operator still wants to keep up with tech without reading every issue. Reply with the Telegram `reply` tool to the `chat_id` the brief used.
 
 ## Gather
 
