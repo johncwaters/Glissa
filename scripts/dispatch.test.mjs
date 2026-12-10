@@ -18,26 +18,19 @@ after(restoreTestEnvironment)
 
 const dispatchScriptPath = fileURLToPath(new URL('./dispatch.mjs', import.meta.url))
 
-test('brief timers check each hour at minute ten', async () => {
-  for (const mode of ['morning', 'evening']) {
-    const timerPath = fileURLToPath(new URL(`../systemd/glissa-${mode}.timer`, import.meta.url))
-    assert.match(await readFile(timerPath, 'utf8'), /^OnCalendar=\*-\*-\* \*:10:00$/m)
-  }
-})
-
 function runDispatch(runtimeDirectory, logFilePath, ...argumentsToPass) {
   return captureTestCommand(process.execPath, [dispatchScriptPath, ...argumentsToPass], {
     env: { ...process.env, GLISSA_RUNTIME_DIR: runtimeDirectory, GLISSA_LOG_FILE: logFilePath },
   })
 }
 
-test('tasks with nothing due exits zero without contacting the socket', async () => {
+test('tasks with nothing due but a decision exits zero without contacting the socket', async () => {
   await withTemporaryDirectory('glissa-dispatch-', async (temporaryDirectory) => {
     const socketPath = join(temporaryDirectory, 'dispatch.sock')
     const logFilePath = join(temporaryDirectory, 'glissa.jsonl')
     const taskFilePath = join(temporaryDirectory, 'tasks.json')
     let connectionCount = 0
-    await writeFile(taskFilePath, JSON.stringify({ tasks: [] }))
+    await writeFile(taskFilePath, JSON.stringify({ tasks: [{ id: 'efgh', kind: 'todo', status: 'open', due: '2026-01-01T00:00:00.000Z', notifiedAt: null }] }))
     const server = createServer(() => { connectionCount += 1 })
     await listenOnUnixSocket(server, socketPath)
     const dispatchResult = await captureTestCommand(process.execPath, [dispatchScriptPath, 'tasks'], {
@@ -91,7 +84,7 @@ test('tasks with a due task dispatches as before', async () => {
     const logFilePath = join(temporaryDirectory, 'glissa.jsonl')
     const taskFilePath = join(temporaryDirectory, 'tasks.json')
     let capturedTokenText = ''
-    await writeFile(taskFilePath, JSON.stringify({ tasks: [{ id: 'abcd', status: 'open', due: '2026-01-01T00:00:00.000Z', notifiedAt: null }] }))
+    await writeFile(taskFilePath, JSON.stringify({ tasks: [{ id: 'abcd', kind: 'reminder', status: 'open', due: '2026-01-01T00:00:00.000Z', notifiedAt: null }] }))
     const server = createServer((connection) => {
       connection.setEncoding('utf8')
       connection.on('data', (chunk) => {
@@ -266,164 +259,56 @@ test('an absent socket exits three and logs failure', async () => {
   })
 })
 
-test('morning dispatch uses Oslo local time and skips Chicago morning for a Oslo profile', async () => {
+test('a surface update goes out only in waking hours, 90 minutes apart, with something new, and never while an accepted meeting is on or about to start', async () => {
   await withTemporaryDirectory('glissa-dispatch-', async (temporaryDirectory) => {
     const socketPath = join(temporaryDirectory, 'dispatch.sock')
     const profileDirectory = join(temporaryDirectory, 'profile')
-    const logFilePath = join(temporaryDirectory, 'glissa.jsonl')
+    const calendarCommandPath = join(temporaryDirectory, 'calendar.sh')
+    const situationFilePath = join(temporaryDirectory, 'context', 'situation.md')
     await mkdir(profileDirectory)
-    await writeFile(join(profileDirectory, 'travel.md'), '- Time zone from 2027-06-27: Europe/Oslo (stated 2027-06-26, until 2027-06-30)\n')
-    const receivedModes = []
+    await mkdir(join(temporaryDirectory, 'context'))
+    await writeFile(situationFilePath, '')
+    await writeFile(join(temporaryDirectory, 'tasks.json'), JSON.stringify({ tasks: [] }))
+    await writeFile(join(temporaryDirectory, 'config.json'), await readFile(new URL('../config.example.json', import.meta.url), 'utf8'))
+    const writeCalendarEvents = (calendarEvents) => writeFile(calendarCommandPath, `#!/bin/sh\necho '${JSON.stringify(calendarEvents)}'\n`, { mode: 0o755 })
+    const writeLastSurfaceAt = (lastSurfaceAt) => writeFile(join(temporaryDirectory, 'serve-state.json'), JSON.stringify({ lastDispatchAt: { surface: lastSurfaceAt }, lastReplyAt: {} }))
+    const meetingAttendedAs = (responseStatus) => [{ start: { dateTime: '2027-06-28T10:00:00-05:00' }, end: { dateTime: '2027-06-28T11:00:00-05:00' }, attendees: [{ self: true, responseStatus }] }]
+    let connectionCount = 0
     const server = createServer((connection) => {
-      connection.on('data', (mode) => {
-        receivedModes.push(String(mode))
-        connection.end('accepted\n')
-      })
+      connectionCount += 1
+      connection.on('data', () => connection.end('accepted\n'))
     })
     await listenOnUnixSocket(server, socketPath)
-    const environment = { ...process.env, GLISSA_RUNTIME_DIR: temporaryDirectory, GLISSA_STATE_DIR: temporaryDirectory, GLISSA_LOG_FILE: logFilePath }
-    try {
-      assert.equal(await dispatchCommand(['morning'], { environment, profileDirectory, now: new Date('2027-06-28T05:10:00.000Z') }), 0)
-      assert.equal(await dispatchCommand(['morning'], { environment, profileDirectory, now: new Date('2027-06-28T12:10:00.000Z') }), 0)
-      assert.deepEqual(receivedModes, ['morning\n'])
-    } finally {
-      await closeServer(server)
+    const environment = {
+      ...process.env, GLISSA_RUNTIME_DIR: temporaryDirectory, GLISSA_STATE_DIR: temporaryDirectory, GLISSA_CONFIG_DIR: temporaryDirectory,
+      GLISSA_DATA_DIR: temporaryDirectory, GLISSA_TASKS_FILE: join(temporaryDirectory, 'tasks.json'), GLISSA_CALENDAR_COMMAND: calendarCommandPath,
+      GLISSA_LOG_FILE: join(temporaryDirectory, 'glissa.jsonl'),
     }
-  })
-})
-
-test('evening dispatch keeps Chicago time on the evening before a Oslo from-date', async () => {
-  await withTemporaryDirectory('glissa-dispatch-', async (temporaryDirectory) => {
-    const socketPath = join(temporaryDirectory, 'dispatch.sock')
-    const profileDirectory = join(temporaryDirectory, 'profile')
-    const logFilePath = join(temporaryDirectory, 'glissa.jsonl')
-    await mkdir(profileDirectory)
-    await writeFile(join(profileDirectory, 'travel.md'), '- Time zone from 2027-06-28: Europe/Oslo (stated 2027-06-27)\n')
-    const receivedModes = []
-    const server = createServer((connection) => {
-      connection.on('data', (mode) => {
-        receivedModes.push(String(mode))
-        connection.end('accepted\n')
-      })
-    })
-    await listenOnUnixSocket(server, socketPath)
-    const environment = { ...process.env, GLISSA_RUNTIME_DIR: temporaryDirectory, GLISSA_STATE_DIR: temporaryDirectory, GLISSA_LOG_FILE: logFilePath }
+    const dispatchSurfaceAt = (isoTime) => dispatchCommand(['surface'], { environment, profileDirectory, now: new Date(isoTime) })
     try {
-      assert.equal(await dispatchCommand(['evening'], { environment, profileDirectory, now: new Date('2027-06-28T01:10:00.000Z') }), 0)
-      assert.equal(await dispatchCommand(['evening'], { environment, profileDirectory, now: new Date('2027-06-29T01:10:00.000Z') }), 0)
-      assert.deepEqual(receivedModes, ['evening\n'])
-    } finally {
-      await closeServer(server)
-    }
-  })
-})
+      await writeCalendarEvents([])
+      assert.equal(await dispatchSurfaceAt('2027-06-28T11:30:00.000Z'), 0)
+      assert.equal(connectionCount, 0)
+      assert.equal(await dispatchSurfaceAt('2027-06-28T13:00:00.000Z'), 0)
+      assert.equal(connectionCount, 1)
 
-test('evening dispatch sends the first Oslo recap after a Chicago recap sent the evening before', async () => {
-  await withTemporaryDirectory('glissa-dispatch-', async (temporaryDirectory) => {
-    const socketPath = join(temporaryDirectory, 'dispatch.sock')
-    const profileDirectory = join(temporaryDirectory, 'profile')
-    const logFilePath = join(temporaryDirectory, 'glissa.jsonl')
-    await mkdir(profileDirectory)
-    await writeFile(join(profileDirectory, 'travel.md'), '- Time zone from 2027-06-28: Europe/Oslo (stated 2027-06-27)\n')
-    await writeFile(join(temporaryDirectory, 'serve-state.json'), JSON.stringify({ lastDispatchAt: { evening: '2027-06-28T01:10:00.000Z' }, lastReplyAt: {} }))
-    const receivedModes = []
-    const server = createServer((connection) => {
-      connection.on('data', (mode) => {
-        receivedModes.push(String(mode))
-        connection.end('accepted\n')
-      })
-    })
-    await listenOnUnixSocket(server, socketPath)
-    const environment = { ...process.env, GLISSA_RUNTIME_DIR: temporaryDirectory, GLISSA_STATE_DIR: temporaryDirectory, GLISSA_LOG_FILE: logFilePath }
-    try {
-      assert.equal(await dispatchCommand(['evening'], { environment, profileDirectory, now: new Date('2027-06-28T18:10:00.000Z') }), 0)
-      assert.deepEqual(receivedModes, ['evening\n'])
-    } finally {
-      await closeServer(server)
-    }
-  })
-})
+      await writeLastSurfaceAt('2027-06-28T13:00:00.000Z')
+      await utimes(situationFilePath, new Date('2027-06-28T12:00:00.000Z'), new Date('2027-06-28T12:00:00.000Z'))
+      assert.equal(await dispatchSurfaceAt('2027-06-28T14:00:00.000Z'), 0)
+      assert.equal(await dispatchSurfaceAt('2027-06-28T15:00:00.000Z'), 0)
+      assert.equal(connectionCount, 1)
 
-test('morning dispatch lands one hourly tick in a half-hour Kolkata zone', async () => {
-  await withTemporaryDirectory('glissa-dispatch-', async (temporaryDirectory) => {
-    const socketPath = join(temporaryDirectory, 'dispatch.sock')
-    const profileDirectory = join(temporaryDirectory, 'profile')
-    const logFilePath = join(temporaryDirectory, 'glissa.jsonl')
-    await mkdir(profileDirectory)
-    await writeFile(join(profileDirectory, 'travel.md'), '- Time zone from 2027-06-27: Asia/Kolkata (stated 2027-06-26)\n')
-    const receivedModes = []
-    const server = createServer((connection) => {
-      connection.on('data', (mode) => {
-        receivedModes.push(String(mode))
-        connection.end('accepted\n')
-      })
-    })
-    await listenOnUnixSocket(server, socketPath)
-    const environment = { ...process.env, GLISSA_RUNTIME_DIR: temporaryDirectory, GLISSA_STATE_DIR: temporaryDirectory, GLISSA_LOG_FILE: logFilePath }
-    try {
-      assert.equal(await dispatchCommand(['morning'], { environment, profileDirectory, now: new Date('2027-06-28T02:10:00.000Z') }), 0)
-      assert.equal(await dispatchCommand(['morning'], { environment, profileDirectory, now: new Date('2027-06-28T01:10:00.000Z') }), 0)
-      assert.deepEqual(receivedModes, ['morning\n'])
-    } finally {
-      await closeServer(server)
-    }
-  })
-})
+      await utimes(situationFilePath, new Date('2027-06-28T14:00:00.000Z'), new Date('2027-06-28T14:00:00.000Z'))
+      await writeCalendarEvents(meetingAttendedAs('accepted'))
+      assert.equal(await dispatchSurfaceAt('2027-06-28T15:00:00.000Z'), 0)
+      assert.equal(connectionCount, 1)
+      await writeCalendarEvents(meetingAttendedAs('needsAction'))
+      assert.equal(await dispatchSurfaceAt('2027-06-28T15:00:00.000Z'), 0)
+      assert.equal(connectionCount, 2)
 
-test('evening dispatch skips a second brief on the same Chicago date after a Lisbon line expires', async () => {
-  await withTemporaryDirectory('glissa-dispatch-', async (temporaryDirectory) => {
-    const socketPath = join(temporaryDirectory, 'dispatch.sock')
-    const profileDirectory = join(temporaryDirectory, 'profile')
-    const logFilePath = join(temporaryDirectory, 'glissa.jsonl')
-    const serveStateFilePath = join(temporaryDirectory, 'serve-state.json')
-    await mkdir(profileDirectory)
-    await writeFile(join(profileDirectory, 'travel.md'), '- Time zone from 2027-07-01: Europe/Lisbon (stated 2027-06-28, until 2027-07-09)\n')
-    const firstEveningDispatchAt = new Date('2027-07-09T19:10:00.000Z')
-    const receivedModes = []
-    const server = createServer((connection) => {
-      connection.on('data', async (mode) => {
-        receivedModes.push(String(mode))
-        await writeFile(serveStateFilePath, JSON.stringify({ lastDispatchAt: { evening: firstEveningDispatchAt.toISOString() }, lastReplyAt: {} }))
-        connection.end('accepted\n')
-      })
-    })
-    await listenOnUnixSocket(server, socketPath)
-    const environment = { ...process.env, GLISSA_RUNTIME_DIR: temporaryDirectory, GLISSA_STATE_DIR: temporaryDirectory, GLISSA_LOG_FILE: logFilePath }
-    try {
-      assert.equal(await dispatchCommand(['evening'], { environment, profileDirectory, now: firstEveningDispatchAt }), 0)
-      assert.equal(await dispatchCommand(['evening'], { environment, profileDirectory, now: new Date('2027-07-10T01:10:00.000Z') }), 0)
-      assert.deepEqual(receivedModes, ['evening\n'])
-    } finally {
-      await closeServer(server)
-    }
-  })
-})
-
-test('evening dispatch still sends when serve state is missing or unreadable', async () => {
-  await withTemporaryDirectory('glissa-dispatch-', async (temporaryDirectory) => {
-    const socketPath = join(temporaryDirectory, 'dispatch.sock')
-    const profileDirectory = join(temporaryDirectory, 'profile')
-    const logFilePath = join(temporaryDirectory, 'glissa.jsonl')
-    const missingStateDirectory = join(temporaryDirectory, 'missing-state')
-    const unreadableStateDirectory = join(temporaryDirectory, 'unreadable-state')
-    await mkdir(profileDirectory)
-    await mkdir(unreadableStateDirectory)
-    await writeFile(join(unreadableStateDirectory, 'serve-state.json'), '{not json')
-    const receivedModes = []
-    const server = createServer((connection) => {
-      connection.on('data', (mode) => {
-        receivedModes.push(String(mode))
-        connection.end('accepted\n')
-      })
-    })
-    await listenOnUnixSocket(server, socketPath)
-    const chicagoEveningInWindow = new Date('2027-07-10T01:10:00.000Z')
-    try {
-      for (const stateDirectory of [missingStateDirectory, unreadableStateDirectory]) {
-        const environment = { ...process.env, GLISSA_RUNTIME_DIR: temporaryDirectory, GLISSA_STATE_DIR: stateDirectory, GLISSA_LOG_FILE: logFilePath }
-        assert.equal(await dispatchCommand(['evening'], { environment, profileDirectory, now: chicagoEveningInWindow }), 0)
-      }
-      assert.deepEqual(receivedModes, ['evening\n', 'evening\n'])
+      await writeFile(join(temporaryDirectory, 'serve-state.json'), '{not json')
+      assert.equal(await dispatchSurfaceAt('2027-06-28T18:00:00.000Z'), 0)
+      assert.equal(connectionCount, 2)
     } finally {
       await closeServer(server)
     }

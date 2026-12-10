@@ -4,8 +4,7 @@ import { isCalendarDate } from './calendar-date.mjs'
 import { isMainModule, runCommandLine } from './command-line.mjs'
 import { getProfileDirectory, parseProfileLine } from './profile.mjs'
 
-export const morningBriefWindow = { startMinutes: 7 * 60, endMinutes: 8 * 60 }
-export const eveningBriefWindow = { startMinutes: 20 * 60, endMinutes: 21 * 60 }
+export const surfaceWindow = { startMinutes: 7 * 60, endMinutes: 21 * 60 }
 
 const timeZoneFieldNamePattern = /^Time zone from (\d{4}-\d{2}-\d{2})$/
 const monthNamesByShortName = { Sep: 'Sept' }

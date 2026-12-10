@@ -7,7 +7,7 @@ import { isMainModule, runCommandLine } from './command-line.mjs'
 import { getChangelogFilePath, getContentFilePath, isChangelogPostDue } from './content.mjs'
 import { isModuleEnabled, readGlissaConfig, resolveGlissaConfigFilePath } from './glissa-config.mjs'
 import { logEvent } from './log.mjs'
-import { eveningBriefWindow, getLocalDateAndMinutes, morningBriefWindow, resolveOperatorTimeZone } from './operator-time-zone.mjs'
+import { getLocalDateAndMinutes, resolveOperatorTimeZone, surfaceWindow } from './operator-time-zone.mjs'
 import { getProfileDirectory, parseProfileLine } from './profile.mjs'
 import { resolveDataPath, resolveRepositoryPath } from './repository-path.mjs'
 import { getDueTasks, getTaskFilePath } from './tasks.mjs'
@@ -24,21 +24,12 @@ import {
   resolveServeStateFilePath,
 } from './serve.mjs'
 
-async function wasBriefDispatchedOnLocalDate({ mode, localCalendarDate, profileDirectory, environment }) {
+async function readLastDispatchTime({ mode, environment }) {
   const { stateDirectory } = resolveGlissaDirectories(environment)
-  let serveState
-  try {
-    serveState = await readServeState(resolveServeStateFilePath(stateDirectory))
-  } catch {
-    logEvent('dispatch', 'state_unreadable', { mode })
-    return false
-  }
-  const lastDispatchTimestamp = serveState.lastDispatchAt[mode]
-  if (typeof lastDispatchTimestamp !== 'string') return false
-  const lastDispatchTime = new Date(lastDispatchTimestamp)
-  if (Number.isNaN(lastDispatchTime.getTime())) return false
-  const timeZoneAtLastDispatch = resolveOperatorTimeZone({ profileDirectory, now: lastDispatchTime })
-  return getLocalDateAndMinutes(lastDispatchTime, timeZoneAtLastDispatch).calendarDate === localCalendarDate
+  const serveState = await readServeState(resolveServeStateFilePath(stateDirectory))
+  const lastDispatchTime = new Date(serveState.lastDispatchAt[mode])
+  if (Number.isNaN(lastDispatchTime.getTime())) return null
+  return lastDispatchTime
 }
 
 const executeFile = promisify(execFile)
@@ -46,6 +37,10 @@ const mailSearchTimeoutMs = 60_000
 const flightStatusTimeoutMs = 60_000
 const sameFlightWindowMs = 6 * 3_600_000
 const situationMaximumAgeMs = 86_400_000
+const surfaceSpacingMs = 90 * 60_000
+const meetingLeadMs = 10 * 60_000
+const calendarReadTimeoutMs = 60_000
+const pushedTaskKinds = new Set(['reminder', 'hunt'])
 
 async function readModifiedTimeMs(filePath) {
   try {
@@ -188,10 +183,67 @@ async function hasWatchWorkForSession({ environment, now, profileDirectory }) {
   }
 }
 
+function isBusyCalendarEvent(calendarEvent) {
+  if (!calendarEvent?.start?.dateTime) return false
+  if (calendarEvent.transparency === 'transparent' || calendarEvent.status === 'cancelled') return false
+  if (calendarEvent.eventType === 'workingLocation') return false
+  const ownAttendance = (calendarEvent.attendees ?? []).find((attendee) => attendee?.self)
+  if (!ownAttendance) return true
+  return ownAttendance.organizer === true || ['accepted', 'tentative'].includes(ownAttendance.responseStatus)
+}
+
+async function isOperatorBusy({ environment, now }) {
+  let accountAliases
+  try {
+    accountAliases = readGlissaConfig(resolveGlissaConfigFilePath(environment)).accounts.map(({ alias }) => alias)
+  } catch {
+    return false
+  }
+  const calendarCommand = environment.GLISSA_CALENDAR_COMMAND || resolveRepositoryPath('scripts', 'gog-calendar.sh')
+  const busyByAccount = await Promise.all(accountAliases.map(async (accountAlias) => {
+    try {
+      const { stdout } = await executeFile(calendarCommand, [
+        '--account', accountAlias, '--readonly', '--enable-commands-exact', 'calendar.events', '--no-input',
+        'calendar', 'events', '--from', now.toISOString(), '--to', new Date(now.getTime() + meetingLeadMs).toISOString(), '--json', '--results-only',
+      ], { env: environment, timeout: calendarReadTimeoutMs })
+      const calendarEvents = JSON.parse(stdout)
+      return Array.isArray(calendarEvents) && calendarEvents.some(isBusyCalendarEvent)
+    } catch (error) {
+      logEvent('dispatch', 'calendar_check_failed', { account: accountAlias, reason: String(error?.code ?? error?.message ?? 'unknown') })
+      return false
+    }
+  }))
+  return busyByAccount.some(Boolean)
+}
+
+async function hasPendingSurfaceItem({ environment, now, lastSurfaceTime, localCalendarDate, timeZone }) {
+  if (!lastSurfaceTime || getLocalDateAndMinutes(lastSurfaceTime, timeZone).calendarDate !== localCalendarDate) return true
+  const dueTasks = await getDueTasks(getTaskFilePath(environment), now)
+  if (dueTasks.some((task) => !pushedTaskKinds.has(task.kind))) return true
+  const situationModifiedTimeMs = await readModifiedTimeMs(resolveDataPath(environment, 'context', 'situation.md'))
+  return situationModifiedTimeMs !== null && situationModifiedTimeMs > lastSurfaceTime.getTime()
+}
+
+async function isSurfaceMoment({ environment, now, profileDirectory }) {
+  const timeZone = resolveOperatorTimeZone({ profileDirectory, now })
+  const { calendarDate: localCalendarDate, minutesAfterMidnight } = getLocalDateAndMinutes(now, timeZone)
+  if (minutesAfterMidnight < surfaceWindow.startMinutes || minutesAfterMidnight >= surfaceWindow.endMinutes) return false
+  let lastSurfaceTime
+  try {
+    lastSurfaceTime = await readLastDispatchTime({ mode: 'surface', environment })
+  } catch {
+    logEvent('dispatch', 'state_unreadable', { mode: 'surface' })
+    return false
+  }
+  if (lastSurfaceTime && now.getTime() - lastSurfaceTime.getTime() < surfaceSpacingMs) return false
+  if (!(await hasPendingSurfaceItem({ environment, now, lastSurfaceTime, localCalendarDate, timeZone }))) return false
+  return !(await isOperatorBusy({ environment, now }))
+}
+
 export async function runDispatch(commandArguments, { environment = process.env, now = new Date(), profileDirectory = getProfileDirectory(environment) } = {}) {
   const [mode] = commandArguments
   if (!mode) return 2
-  if (mode === 'tasks' && (await getDueTasks(getTaskFilePath(environment))).length === 0) return 0
+  if (mode === 'tasks' && !(await getDueTasks(getTaskFilePath(environment), now)).some((task) => pushedTaskKinds.has(task.kind))) return 0
   if (mode === 'watch' && !(await hasWatchWorkForSession({ environment, now, profileDirectory }))) return 0
   if (mode === 'changelog') {
     let config = null
@@ -206,13 +258,7 @@ export async function runDispatch(commandArguments, { environment = process.env,
     }
     if (!(await isChangelogPostDue({ contentFilePath: getContentFilePath(environment), changelogFilePath: getChangelogFilePath(environment), now }))) return 0
   }
-  if (mode === 'morning' || mode === 'evening') {
-    const timeZone = resolveOperatorTimeZone({ profileDirectory, now })
-    const { calendarDate: localCalendarDate, minutesAfterMidnight } = getLocalDateAndMinutes(now, timeZone)
-    const briefWindow = mode === 'morning' ? morningBriefWindow : eveningBriefWindow
-    if (minutesAfterMidnight < briefWindow.startMinutes || minutesAfterMidnight >= briefWindow.endMinutes) return 0
-    if (await wasBriefDispatchedOnLocalDate({ mode, localCalendarDate, profileDirectory, environment })) return 0
-  }
+  if (mode === 'surface' && !(await isSurfaceMoment({ environment, now, profileDirectory }))) return 0
   const { runtimeDirectory } = resolveGlissaDirectories(environment)
   if (!runtimeDirectory) {
     logEvent('dispatch', 'failed', { mode, reason: 'no runtime directory' })

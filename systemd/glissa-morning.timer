@@ -1,9 +1,0 @@
-[Unit]
-Description=Morning brief dispatch
-
-[Timer]
-OnCalendar=*-*-* *:10:00
-Unit=glissa-dispatch@morning.service
-
-[Install]
-WantedBy=timers.target

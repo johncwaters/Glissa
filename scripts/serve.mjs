@@ -33,8 +33,7 @@ const holdWithoutResetMs = 3_600_000
 const freshSessionMinutesAfterMidnight = 3 * 60 + 14
 const promptsByMode = {
   hello: 'First start: follow the First start rule.',
-  morning: '/glissa:daily-brief morning ',
-  evening: '/glissa:daily-brief evening ',
+  surface: '/glissa:daily-brief surface ',
   tasks: '/glissa:tasks due ',
   watch: '/glissa:mail-watch ',
   changelog: '/glissa:content changelog ',
@@ -528,11 +527,6 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
     sendRefusalAlert(`Claude refused Glissa's turn: ${refusalText}\n${describeHeldUntil({ heldUntilMs, hasResetTime, timeZone })}`)
   }
 
-  function recordHeldModeAsDispatchedSoHealthReportsAMissedBrief(mode) {
-    serveState.lastDispatchAt[mode] = new Date().toISOString()
-    queueStateWrite()
-  }
-
   function clearHold() {
     if (serveState.holdReason === null && serveState.heldUntil === null) return
     serveState.heldUntil = null
@@ -651,7 +645,6 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
     }
     if (Date.now() < Date.parse(serveState.heldUntil ?? '')) {
       logEvent('serve', 'dispatch_held', { mode, held_until: serveState.heldUntil })
-      recordHeldModeAsDispatchedSoHealthReportsAMissedBrief(mode)
       return heldDispatchAnswer
     }
     if (modeInFlight === mode || dispatchedModesAwaitingStart.includes(mode)) {

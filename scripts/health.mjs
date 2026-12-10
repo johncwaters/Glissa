@@ -6,9 +6,9 @@ import { readChatRecords } from './chat-log.mjs'
 import { isMainModule, runCommandLine } from './command-line.mjs'
 import { knownModuleNames, readGlissaConfig, resolveGlissaConfigFilePath } from './glissa-config.mjs'
 import { logEvent } from './log.mjs'
-import { eveningBriefWindow, getLocalDateAndMinutes, morningBriefWindow, resolveOperatorTimeZone } from './operator-time-zone.mjs'
+import { resolveOperatorTimeZone } from './operator-time-zone.mjs'
 import { getProfileDirectory } from './profile.mjs'
-import { resolveGlissaDataDirectory, resolveRepositoryPath } from './repository-path.mjs'
+import { resolveRepositoryPath } from './repository-path.mjs'
 import {
   isSocketAnswering,
   readServeState,
@@ -23,7 +23,6 @@ const missedMessageMinimumAgeMs = 10 * 60 * 1_000
 const missedMessageMaximumAgeMs = 20 * 60 * 1_000
 const runningTriggeredUnitStates = new Set(['active', 'activating', 'deactivating'])
 const maximumTriggeredUnitRunMs = 5 * 60 * 1_000
-const briefOverdueAfterWindowMinutes = 30
 const signInWarningMs = 3 * 24 * 60 * 60 * 1_000
 const executeFile = promisify(execFile)
 
@@ -87,22 +86,6 @@ async function pathIsSocket(filePath) {
   }
 }
 
-async function pathExists(filePath) {
-  try {
-    await stat(filePath)
-    return true
-  } catch {
-    return false
-  }
-}
-
-function timestampIsOnCalendarDate(timestamp, calendarDate, profileDirectory) {
-  if (typeof timestamp !== 'string' || Number.isNaN(new Date(timestamp).getTime())) return false
-  const instant = new Date(timestamp)
-  const timeZoneAtInstant = resolveOperatorTimeZone({ profileDirectory, now: instant })
-  return getLocalDateAndMinutes(instant, timeZoneAtInstant).calendarDate === calendarDate
-}
-
 function formatLocalMessageTime(timestamp, timeZone) {
   const timeParts = new Intl.DateTimeFormat('en-US', {
     timeZone,
@@ -162,30 +145,13 @@ async function findStaleWatchReason(watchStateFilePath, currentTime) {
   return `mail watch checkedAt for ${oldestAccountCheck.accountName} is older than ${maximumWatchAgeMs / 60_000} minutes`
 }
 
-async function findMissedBriefReasons({ currentTime, timeZone, dataDirectory, stateDirectory, profileDirectory }) {
-  const { calendarDate, minutesAfterMidnight } = getLocalDateAndMinutes(currentTime, timeZone)
-  let serveState
+async function findUnreadableServeStateReason(stateDirectory) {
   try {
-    serveState = await readServeState(resolveServeStateFilePath(stateDirectory))
+    await readServeState(resolveServeStateFilePath(stateDirectory))
+    return null
   } catch {
-    return ['serve state cannot be read']
+    return 'serve state cannot be read'
   }
-  const missedBriefReasons = []
-  const morningDispatchAt = serveState.lastDispatchAt.morning
-  const morningWasDispatchedToday = timestampIsOnCalendarDate(morningDispatchAt, calendarDate, profileDirectory)
-  if (minutesAfterMidnight >= morningBriefWindow.endMinutes + briefOverdueAfterWindowMinutes && morningWasDispatchedToday) {
-    const briefPath = join(dataDirectory, 'briefs', `${calendarDate}.md`)
-    if (!await pathExists(briefPath)) missedBriefReasons.push(`morning brief missing for ${calendarDate}`)
-  }
-
-  const eveningDispatchAt = serveState.lastDispatchAt.evening
-  const eveningWasDispatchedToday = timestampIsOnCalendarDate(eveningDispatchAt, calendarDate, profileDirectory)
-  if (minutesAfterMidnight < eveningBriefWindow.endMinutes + briefOverdueAfterWindowMinutes || !eveningWasDispatchedToday) return missedBriefReasons
-  const eveningReplyAtMs = new Date(serveState.lastReplyAt.evening).getTime()
-  if (!Number.isFinite(eveningReplyAtMs) || eveningReplyAtMs < new Date(eveningDispatchAt).getTime()) {
-    missedBriefReasons.push(`Telegram reply missing after evening dispatch for ${calendarDate}`)
-  }
-  return missedBriefReasons
 }
 
 function keepStatusPrintedBeforeSignedOutExit(error) {
@@ -220,7 +186,6 @@ async function runCheckReportingItsOwnFailure(checkName, check) {
 export async function checkHealth({
   now,
   repositoryRoot,
-  dataDirectory = repositoryRoot,
   stateDirectory,
   runtimeDirectory,
   watchStateFilePath,
@@ -237,7 +202,7 @@ export async function checkHealth({
     await runCheckReportingItsOwnFailure('missed message', () => findMissedMessageReason(currentTime, readChatRecordsFromLog, timeZone)),
     await runCheckReportingItsOwnFailure('timer', () => findStalledTimerReasons(repositoryRoot, runCommand, currentTime, enabledModuleNames)),
     await runCheckReportingItsOwnFailure('mail watch', () => findStaleWatchReason(watchStateFilePath, currentTime)),
-    await runCheckReportingItsOwnFailure('brief', () => findMissedBriefReasons({ currentTime, timeZone, dataDirectory, stateDirectory, profileDirectory })),
+    await runCheckReportingItsOwnFailure('serve state', () => findUnreadableServeStateReason(stateDirectory)),
     await runCheckReportingItsOwnFailure('sign-in', () => findSignInExpiryReason(readClaudeAuthStatus, currentTime, timeZone)),
   ]
   return failures.flat().filter((failure) => failure !== null)
@@ -256,7 +221,6 @@ async function runHealth(commandArguments, { environment = process.env, now = ne
     now,
     profileDirectory,
     repositoryRoot: resolveRepositoryPath(),
-    dataDirectory: resolveGlissaDataDirectory(environment),
     stateDirectory,
     runtimeDirectory,
     watchStateFilePath: getWatchStateFilePath(environment),

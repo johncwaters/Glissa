@@ -1,0 +1,9 @@
+[Unit]
+Description=Schedule-aware update dispatch
+
+[Timer]
+OnCalendar=*:9/15
+Unit=glissa-dispatch@surface.service
+
+[Install]
+WantedBy=timers.target

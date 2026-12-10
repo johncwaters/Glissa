@@ -353,72 +353,6 @@ test('health fails and names the one stale account while the other two are fresh
   })
 })
 
-test('health fails after 08:30 when todays dispatched morning brief is missing', async () => {
-  const now = new Date('2027-06-13T13:40:00.000Z')
-  await withHealthFixture(now, async (healthInput, writeServeState) => {
-    await writeServeState({ lastDispatchAt: { morning: '2027-06-13T12:15:00.000Z' }, lastReplyAt: {} })
-    assert.deepEqual(await checkHealth(healthInput), ['morning brief missing for 2027-06-13'])
-  })
-})
-
-test('health checks the morning brief date and window in Oslo', async () => {
-  const now = new Date('2027-06-29T06:40:00.000Z')
-  await withHealthFixture(now, async (healthInput, writeServeState) => {
-    await writeFile(join(healthInput.profileDirectory, 'travel.md'), '- Time zone from 2027-06-28: Europe/Oslo (stated 2027-06-27)\n')
-    await writeServeState({ lastDispatchAt: { morning: '2027-06-29T05:10:00.000Z' }, lastReplyAt: {} })
-    assert.deepEqual(await checkHealth(healthInput), ['morning brief missing for 2027-06-29'])
-  })
-})
-
-test('health fails after 21:30 when no Telegram reply follows todays evening dispatch', async () => {
-  const now = new Date('2027-06-14T02:40:00.000Z')
-  await withHealthFixture(now, async (healthInput, writeServeState) => {
-    await writeServeState({
-      lastDispatchAt: { evening: '2027-06-14T01:10:00.000Z' },
-      lastReplyAt: { evening: '2027-06-14T01:00:00.000Z' },
-    })
-    assert.deepEqual(await checkHealth(healthInput), ['Telegram reply missing after evening dispatch for 2027-06-13'])
-  })
-})
-
-test('a reply belonging to another mode does not stand in for the evening recap', async () => {
-  const now = new Date('2027-06-14T02:40:00.000Z')
-  await withHealthFixture(now, async (healthInput, writeServeState) => {
-    await writeServeState({
-      lastDispatchAt: { evening: '2027-06-14T01:10:00.000Z' },
-      lastReplyAt: { tasks: '2027-06-14T01:30:00.000Z' },
-    })
-    assert.deepEqual(await checkHealth(healthInput), ['Telegram reply missing after evening dispatch for 2027-06-13'])
-  })
-})
-
-test('an evening reply after the evening dispatch passes', async () => {
-  const now = new Date('2027-06-14T02:40:00.000Z')
-  await withHealthFixture(now, async (healthInput, writeServeState) => {
-    await writeServeState({
-      lastDispatchAt: { evening: '2027-06-14T01:10:00.000Z' },
-      lastReplyAt: { evening: '2027-06-14T01:30:00.000Z' },
-    })
-    assert.deepEqual(await checkHealth(healthInput), [])
-  })
-})
-
-test('health passes before 08:30 while todays dispatched morning brief is still missing', async () => {
-  const now = new Date('2027-06-13T13:20:00.000Z')
-  await withHealthFixture(now, async (healthInput, writeServeState) => {
-    await writeServeState({ lastDispatchAt: { morning: '2027-06-13T12:10:00.000Z' }, lastReplyAt: {} })
-    assert.deepEqual(await checkHealth(healthInput), [])
-  })
-})
-
-test('health fails when the serve state cannot be parsed', async () => {
-  const now = new Date('2027-06-13T18:00:00.000Z')
-  await withHealthFixture(now, async (healthInput, writeServeState, writeServeStateText) => {
-    await writeServeStateText('{"lastDispatchAt": {')
-    assert.deepEqual(await checkHealth(healthInput), ['serve state cannot be read'])
-  })
-})
-
 test('health fails when the watch state shape is invalid', async () => {
   const now = new Date('2027-06-13T18:00:00.000Z')
   await withHealthFixture(now, async (healthInput) => {
@@ -448,10 +382,3 @@ test('health fails when no runtime directory is configured', async () => {
   })
 })
 
-test('a missing morning brief is healthy when morning was never dispatched', async () => {
-  const now = new Date('2027-06-13T13:40:00.000Z')
-  await withHealthFixture(now, async (healthInput, writeServeState) => {
-    await writeServeState({ lastDispatchAt: {}, lastReplyAt: {} })
-    assert.deepEqual(await checkHealth(healthInput), [])
-  })
-})

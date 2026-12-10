@@ -201,8 +201,7 @@ test('a dispatch token reaches the child as the exact stream-json prompt line', 
     const supervisor = fixture.startServe()
     await fixture.waitForLogEvent(({ event }) => event === 'poller_ready', 'poller readiness')
     const dispatches = [
-      ['morning', '/glissa:daily-brief morning '],
-      ['evening', '/glissa:daily-brief evening '],
+      ['surface', '/glissa:daily-brief surface '],
       ['tasks', '/glissa:tasks due '],
       ['watch', '/glissa:mail-watch '],
       ['changelog', '/glissa:content changelog '],
@@ -230,7 +229,7 @@ test('a duplicate mode waiting behind an active turn is dropped', async () => {
   await withServeFixture(async (fixture) => {
     const supervisor = fixture.startServe({ GLISSA_TEST_EMIT_RESULT: '0', GLISSA_IDLE_WAIT_SECONDS: '0.1' })
     await fixture.waitForLogEvent(({ event }) => event === 'poller_ready', 'poller readiness')
-    assert.equal(await sendDispatchToken(fixture.socketPath, 'morning'), 'accepted')
+    assert.equal(await sendDispatchToken(fixture.socketPath, 'surface'), 'accepted')
     await waitForCondition(async () => (await fixture.readCapturedLines()).length === 1, 'active dispatch')
     assert.equal(await sendDispatchToken(fixture.socketPath, 'tasks'), 'queued')
     await waitForCondition(async () => (await fixture.readCapturedLines()).length === 2, 'queued dispatch written straight to the child')
@@ -239,7 +238,7 @@ test('a duplicate mode waiting behind an active turn is dropped', async () => {
     assert.equal((await fixture.readCapturedLines()).length, 2)
     const dispatchEvents = (await fixture.readLoggedEvents()).filter(({ event }) => event === 'dispatch')
     assert.deepEqual(dispatchEvents.map(({ mode, queued }) => ({ mode, queued })), [
-      { mode: 'morning', queued: false },
+      { mode: 'surface', queued: false },
       { mode: 'tasks', queued: true },
     ])
     await fixture.stopServe(supervisor)
@@ -303,7 +302,7 @@ test('repeated matching init events only produce one init row', async () => {
   await withServeFixture(async (fixture) => {
     const supervisor = fixture.startServe()
     await fixture.waitForLogEvent(({ event }) => event === 'poller_ready', 'poller readiness')
-    await sendDispatchToken(fixture.socketPath, 'morning')
+    await sendDispatchToken(fixture.socketPath, 'surface')
     await sendDispatchToken(fixture.socketPath, 'tasks')
     await waitForCondition(async () => (await fixture.readCapturedLines()).length === 2, 'two dispatches')
     assert.equal((await fixture.readLoggedEvents()).filter(({ event }) => event === 'init').length, 1)
@@ -316,10 +315,10 @@ test('child stdout marker text never reaches the supervisor log', async () => {
     const marker = 'private-stream-marker-7281'
     const supervisor = fixture.startServe({ GLISSA_TEST_EMIT_REPLY: '1', GLISSA_TEST_MARKER: marker })
     await fixture.waitForLogEvent(({ event }) => event === 'poller_ready', 'poller readiness')
-    await sendDispatchToken(fixture.socketPath, 'evening')
+    await sendDispatchToken(fixture.socketPath, 'changelog')
     await waitForCondition(async () => {
       try {
-        return Boolean((await fixture.readState()).lastReplyAt?.evening)
+        return Boolean((await fixture.readState()).lastReplyAt?.changelog)
       } catch {
         return false
       }
@@ -333,19 +332,19 @@ test('serve state records the Telegram reply under the dispatched mode alone', a
   await withServeFixture(async (fixture) => {
     const supervisor = fixture.startServe({ GLISSA_TEST_EMIT_REPLY: '1' })
     await fixture.waitForLogEvent(({ event }) => event === 'poller_ready', 'poller readiness')
-    await sendDispatchToken(fixture.socketPath, 'morning')
+    await sendDispatchToken(fixture.socketPath, 'surface')
     await waitForCondition(async () => {
       try {
         const serveState = await fixture.readState()
-        return Boolean(serveState.lastDispatchAt?.morning && serveState.lastReplyAt?.morning)
+        return Boolean(serveState.lastDispatchAt?.surface && serveState.lastReplyAt?.surface)
       } catch {
         return false
       }
     }, 'persisted serve state')
     const serveState = await fixture.readState()
-    assert.match(serveState.lastDispatchAt.morning, /^\d{4}-\d{2}-\d{2}T/)
-    assert.match(serveState.lastReplyAt.morning, /^\d{4}-\d{2}-\d{2}T/)
-    assert.deepEqual(Object.keys(serveState.lastReplyAt), ['morning'])
+    assert.match(serveState.lastDispatchAt.surface, /^\d{4}-\d{2}-\d{2}T/)
+    assert.match(serveState.lastReplyAt.surface, /^\d{4}-\d{2}-\d{2}T/)
+    assert.deepEqual(Object.keys(serveState.lastReplyAt), ['surface'])
     await fixture.stopServe(supervisor)
   })
 })
@@ -365,9 +364,9 @@ test('a user echo whose text is not the prompt still attributes the oldest dispa
   await withServeFixture(async (fixture) => {
     const supervisor = fixture.startServe({ GLISSA_TEST_REPLAY_USER: 'expanded', GLISSA_TEST_EMIT_REPLY: '1' })
     await fixture.waitForLogEvent(({ event }) => event === 'poller_ready', 'poller readiness')
-    assert.equal(await sendDispatchToken(fixture.socketPath, 'evening'), 'accepted')
-    await waitForCondition(async () => Boolean((await fixture.readState().catch(() => ({}))).lastReplyAt?.evening), 'evening reply state')
-    assert.deepEqual(Object.keys((await fixture.readState()).lastReplyAt), ['evening'])
+    assert.equal(await sendDispatchToken(fixture.socketPath, 'changelog'), 'accepted')
+    await waitForCondition(async () => Boolean((await fixture.readState().catch(() => ({}))).lastReplyAt?.changelog), 'changelog reply state')
+    assert.deepEqual(Object.keys((await fixture.readState()).lastReplyAt), ['changelog'])
     await fixture.stopServe(supervisor)
   })
 })
@@ -380,10 +379,10 @@ test('a tool_result user event starts no turn and stamps no reply', async () => 
       GLISSA_TEST_EMIT_REPLY: '1',
     })
     await fixture.waitForLogEvent(({ event }) => event === 'poller_ready', 'poller readiness')
-    assert.equal(await sendDispatchToken(fixture.socketPath, 'morning'), 'accepted')
+    assert.equal(await sendDispatchToken(fixture.socketPath, 'surface'), 'accepted')
     await waitForCondition(
-      async () => await sendDispatchToken(fixture.socketPath, 'morning') === 'accepted',
-      'a later morning dispatch once the unattributed turn ended',
+      async () => await sendDispatchToken(fixture.socketPath, 'surface') === 'accepted',
+      'a later surface dispatch once the unattributed turn ended',
     )
     await sendDispatchToken(fixture.socketPath, 'tasks')
     await waitForCondition(
@@ -404,12 +403,12 @@ test('lost connector access restarts the session once after the turn, then not a
     }
     const firstSupervisor = fixture.startServe(connectorAccessLostTurn)
     await fixture.waitForLogEvent(({ event }) => event === 'poller_ready', 'first poller readiness')
-    assert.equal(await sendDispatchToken(fixture.socketPath, 'morning'), 'accepted')
+    assert.equal(await sendDispatchToken(fixture.socketPath, 'surface'), 'accepted')
     assert.equal(await waitForProcessExit(firstSupervisor), 0)
 
     const secondSupervisor = fixture.startServe(connectorAccessLostTurn)
     await waitForCondition(async () => (await fixture.readLoggedEvents()).filter(({ event }) => event === 'poller_ready').length === 2, 'second poller readiness')
-    assert.equal(await sendDispatchToken(fixture.socketPath, 'morning'), 'accepted')
+    assert.equal(await sendDispatchToken(fixture.socketPath, 'surface'), 'accepted')
     await waitForCondition(async () => (await fixture.readLoggedEvents()).filter(({ event }) => event === 'connector_access_lost').length === 2, 'second connector loss logged')
     const connectorEvents = (await fixture.readLoggedEvents()).filter(({ event }) => event === 'connector_access_lost')
     assert.deepEqual(connectorEvents.map(({ restarted }) => restarted), [true, false])
@@ -422,11 +421,11 @@ test('a turn that ends without an echo unblocks the next dispatch of the same mo
   await withServeFixture(async (fixture) => {
     const supervisor = fixture.startServe({ GLISSA_TEST_REPLAY_USER: '0' })
     await fixture.waitForLogEvent(({ event }) => event === 'poller_ready', 'poller readiness')
-    assert.equal(await sendDispatchToken(fixture.socketPath, 'morning'), 'accepted')
+    assert.equal(await sendDispatchToken(fixture.socketPath, 'surface'), 'accepted')
     await waitForCondition(async () => (await fixture.readCapturedLines()).length === 1, 'first dispatch')
     await waitForCondition(
-      async () => await sendDispatchToken(fixture.socketPath, 'morning') === 'accepted',
-      'a second morning dispatch after the unechoed turn ended',
+      async () => await sendDispatchToken(fixture.socketPath, 'surface') === 'accepted',
+      'a second surface dispatch after the unechoed turn ended',
     )
     await waitForCondition(async () => (await fixture.readCapturedLines()).length >= 2, 'second dispatch reaching the child')
     await fixture.stopServe(supervisor)
@@ -441,9 +440,9 @@ test('a second dispatch of a mode already written but not yet started is dropped
       GLISSA_IDLE_WAIT_SECONDS: '0.1',
     })
     await fixture.waitForLogEvent(({ event }) => event === 'poller_ready', 'poller readiness')
-    assert.equal(await sendDispatchToken(fixture.socketPath, 'morning'), 'accepted')
+    assert.equal(await sendDispatchToken(fixture.socketPath, 'surface'), 'accepted')
     await waitForCondition(async () => (await fixture.readCapturedLines()).length === 1, 'unstarted dispatch')
-    assert.equal(await sendDispatchToken(fixture.socketPath, 'morning'), 'already queued')
+    assert.equal(await sendDispatchToken(fixture.socketPath, 'surface'), 'already queued')
     assert.equal((await fixture.readCapturedLines()).length, 1)
     await fixture.stopServe(supervisor)
   })
@@ -509,7 +508,7 @@ test('SIGTERM waits for a dispatched mode to emit its result', async () => {
     await new Promise((resolve) => setTimeout(resolve, 100))
     assert.equal(supervisor.exitCode, null)
     assert.equal(await fixture.isChildGone(), false)
-    await assert.rejects(sendDispatchToken(fixture.socketPath, 'morning'))
+    await assert.rejects(sendDispatchToken(fixture.socketPath, 'surface'))
     assert.equal((await fixture.readCapturedLines()).length, 1)
     await writeFile(releaseFilePath, '')
     assert.equal(await waitForProcessExit(supervisor), 0)
