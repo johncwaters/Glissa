@@ -1,13 +1,14 @@
 import { execFile } from 'node:child_process'
-import { stat } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { createConnection } from 'node:net'
+import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { isMainModule, runCommandLine } from './command-line.mjs'
 import { getChangelogFilePath, getContentFilePath, isChangelogPostDue } from './content.mjs'
 import { isModuleEnabled, readGlissaConfig, resolveGlissaConfigFilePath } from './glissa-config.mjs'
 import { logEvent } from './log.mjs'
 import { eveningBriefWindow, getLocalDateAndMinutes, morningBriefWindow, resolveOperatorTimeZone } from './operator-time-zone.mjs'
-import { getProfileDirectory } from './profile.mjs'
+import { getProfileDirectory, parseProfileLine } from './profile.mjs'
 import { resolveDataPath, resolveRepositoryPath } from './repository-path.mjs'
 import { getDueTasks, getTaskFilePath } from './tasks.mjs'
 import { getWatchStateFilePath, pollTrackedFlights, readWatchState, runWatchCommand } from './watch.mjs'
@@ -63,11 +64,30 @@ async function isSituationPruningDue({ environment, now }) {
   return taskLedgerModifiedTimeMs !== null && taskLedgerModifiedTimeMs > situationModifiedTimeMs
 }
 
-async function hasMailAfterCursor({ accountAlias, afterEpochSeconds, environment }) {
+const ignoredMailSendersFieldName = 'Ignored mail senders'
+const gmailSenderPattern = /^[^\s()"{}]+$/
+
+async function readIgnoredMailSendersClause({ profileDirectory, now }) {
+  let briefsProfileText
+  try {
+    briefsProfileText = await readFile(join(profileDirectory, 'briefs.md'), 'utf8')
+  } catch {
+    return ''
+  }
+  const ignoredSendersField = briefsProfileText.split(/\r?\n/).map(parseProfileLine)
+    .find((profileField) => profileField?.fieldName === ignoredMailSendersFieldName && profileField.provenance === 'stated')
+  const { calendarDate: localCalendarDate } = getLocalDateAndMinutes(now, resolveOperatorTimeZone({ profileDirectory, now }))
+  if (ignoredSendersField?.untilDate && ignoredSendersField.untilDate < localCalendarDate) return ''
+  const ignoredSenders = (ignoredSendersField?.value ?? '').split(',').map((sender) => sender.trim()).filter((sender) => gmailSenderPattern.test(sender))
+  if (ignoredSenders.length === 0) return ''
+  return ` -from:(${ignoredSenders.join(' OR ')})`
+}
+
+async function hasMailAfterCursor({ accountAlias, afterEpochSeconds, ignoredMailSendersClause, environment }) {
   const mailSearchCommand = environment.GLISSA_MAIL_SEARCH_COMMAND || resolveRepositoryPath('scripts', 'gog-calendar.sh')
   const { stdout } = await executeFile(mailSearchCommand, [
     '--account', accountAlias, '--readonly', '--enable-commands-exact', 'gmail.search', '--no-input',
-    'gmail', 'search', `after:${afterEpochSeconds}`, '--max', '1', '--json', '--results-only',
+    'gmail', 'search', `after:${afterEpochSeconds}${ignoredMailSendersClause}`, '--max', '1', '--json', '--results-only',
   ], { env: environment, timeout: mailSearchTimeoutMs })
   const threads = JSON.parse(stdout)
   if (!Array.isArray(threads)) throw new Error('mail search output is not a list')
@@ -126,7 +146,7 @@ async function hasTrackedFlightChange({ environment, now }) {
   }
 }
 
-async function hasWatchWorkForSession({ environment, now }) {
+async function hasWatchWorkForSession({ environment, now, profileDirectory }) {
   const hasFlightChange = await hasTrackedFlightChange({ environment, now })
   let accountAliases
   let watchState
@@ -146,11 +166,12 @@ async function hasWatchWorkForSession({ environment, now }) {
     }
   }
   const checkedAt = now.toISOString()
+  const ignoredMailSendersClause = await readIgnoredMailSendersClause({ profileDirectory, now })
   let hasNewMail = false
   for (const accountAlias of accountAliases) {
     const afterEpochSeconds = Math.floor(new Date(watchState.accounts[accountAlias].checkedAt).getTime() / 1_000)
     try {
-      if (await hasMailAfterCursor({ accountAlias, afterEpochSeconds, environment })) {
+      if (await hasMailAfterCursor({ accountAlias, afterEpochSeconds, ignoredMailSendersClause, environment })) {
         hasNewMail = true
         continue
       }
@@ -171,7 +192,7 @@ export async function runDispatch(commandArguments, { environment = process.env,
   const [mode] = commandArguments
   if (!mode) return 2
   if (mode === 'tasks' && (await getDueTasks(getTaskFilePath(environment))).length === 0) return 0
-  if (mode === 'watch' && !(await hasWatchWorkForSession({ environment, now }))) return 0
+  if (mode === 'watch' && !(await hasWatchWorkForSession({ environment, now, profileDirectory }))) return 0
   if (mode === 'changelog') {
     let config = null
     try {

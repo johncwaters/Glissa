@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, readFile, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
@@ -117,7 +117,9 @@ test('a watch tick wakes the session only for new mail, a situation file behind 
     const travelCommandPath = join(temporaryDirectory, 'travel.sh')
     const taskFilePath = join(temporaryDirectory, 'tasks.json')
     const situationFilePath = join(temporaryDirectory, 'context', 'situation.md')
+    const profileDirectory = join(temporaryDirectory, 'profile')
     await mkdir(join(temporaryDirectory, 'context'))
+    await mkdir(profileDirectory)
     await writeFile(taskFilePath, JSON.stringify({ tasks: [] }))
     await utimes(taskFilePath, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000))
     await writeFile(situationFilePath, '')
@@ -137,7 +139,7 @@ test('a watch tick wakes the session only for new mail, a situation file behind 
       env: {
         ...process.env, GLISSA_CONFIG_DIR: temporaryDirectory, GLISSA_RUNTIME_DIR: temporaryDirectory, GLISSA_LOG_FILE: join(temporaryDirectory, 'glissa.jsonl'),
         GLISSA_WATCH_STATE_FILE: watchStateFilePath, GLISSA_MAIL_SEARCH_COMMAND: mailSearchCommandPath, GLISSA_TRAVEL_COMMAND: travelCommandPath,
-        GLISSA_DATA_DIR: temporaryDirectory, GLISSA_TASKS_FILE: taskFilePath,
+        GLISSA_DATA_DIR: temporaryDirectory, GLISSA_TASKS_FILE: taskFilePath, GLISSA_PROFILE_DIR: profileDirectory,
       },
     })
     try {
@@ -152,6 +154,19 @@ test('a watch tick wakes the session only for new mail, a situation file behind 
       assert.equal(connectionCount, 0)
       const idleCheckedAtByAccount = await readCheckedAtByAccount()
       assert.ok(Object.values(idleCheckedAtByAccount).every((checkedAt) => checkedAt > cursorCheckedAt))
+
+      await writeWatchState()
+      await writeFile(join(profileDirectory, 'briefs.md'), '---\nname: briefs\ndescription: Briefs.\nupdated: 2026-12-10\n---\n\n- Ignored mail senders: github.com, alerts@bank.example (stated 2026-12-10)\n')
+      await writeMailSearchAnswers({ personal: "echo '[]'", 'side-project': `case "$*" in *'-from:(github.com OR alerts@bank.example)'*) echo '[]' ;; *) echo '[{"id":"thread"}]' ;; esac` })
+      assert.equal((await dispatchWatch()).exitCode, 0)
+      assert.equal(connectionCount, 0)
+
+      await writeWatchState()
+      await writeFile(join(profileDirectory, 'briefs.md'), '---\nname: briefs\ndescription: Briefs.\nupdated: 2026-12-10\n---\n\n- Ignored mail senders: github.com, alerts@bank.example (forwarded 2026-12-10)\n')
+      assert.equal((await dispatchWatch()).exitCode, 0)
+      assert.equal(connectionCount, 1)
+      connectionCount = 0
+      await rm(join(profileDirectory, 'briefs.md'))
 
       await writeWatchState()
       await writeMailSearchAnswers({ personal: "echo '[]'", 'side-project': "echo '[{\"id\":\"thread\"}]'" })
