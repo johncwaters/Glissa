@@ -39,6 +39,7 @@ const sameFlightWindowMs = 6 * 3_600_000
 const situationMaximumAgeMs = 86_400_000
 const surfaceSpacingMs = 90 * 60_000
 const meetingLeadMs = 10 * 60_000
+const longestMeetingMs = 6 * 3_600_000
 const calendarReadTimeoutMs = 60_000
 const pushedTaskKinds = new Set(['reminder', 'hunt'])
 
@@ -187,6 +188,7 @@ function isBusyCalendarEvent(calendarEvent) {
   if (!calendarEvent?.start?.dateTime) return false
   if (calendarEvent.transparency === 'transparent' || calendarEvent.status === 'cancelled') return false
   if (calendarEvent.eventType === 'workingLocation') return false
+  if (Date.parse(calendarEvent.end?.dateTime) - Date.parse(calendarEvent.start.dateTime) > longestMeetingMs) return false
   const ownAttendance = (calendarEvent.attendees ?? []).find((attendee) => attendee?.self)
   if (!ownAttendance) return true
   return ownAttendance.organizer === true || ['accepted', 'tentative'].includes(ownAttendance.responseStatus)

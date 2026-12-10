@@ -306,7 +306,10 @@ test('a surface update goes out only in waking hours, 90 minutes apart, with som
       await writeCalendarEvents(meetingAttendedAs('accepted'))
       assert.equal(await dispatchSurfaceAt('2027-06-28T15:00:00.000Z'), 0)
       assert.equal(connectionCount, 1)
-      await writeCalendarEvents(meetingAttendedAs('needsAction'))
+      await writeCalendarEvents([
+        ...meetingAttendedAs('needsAction'),
+        { start: { dateTime: '2027-06-26T16:00:00-07:00' }, end: { dateTime: '2027-06-30T11:00:00-07:00' }, summary: 'Hold: lodging' },
+      ])
       assert.equal(await dispatchSurfaceAt('2027-06-28T15:00:00.000Z'), 0)
       assert.equal(connectionCount, 2)
 
