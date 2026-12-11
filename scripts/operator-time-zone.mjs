@@ -6,7 +6,7 @@ import { getProfileDirectory, parseProfileLine } from './profile.mjs'
 
 export const surfaceWindow = { startMinutes: 7 * 60, endMinutes: 21 * 60 }
 
-const timeZoneFieldNamePattern = /^Time zone from (\d{4}-\d{2}-\d{2})$/
+const timeZoneFieldNamePattern = /^Time zone from (\d{4}-\d{2}-\d{2})(?: ([01]\d|2[0-3])([0-5]\d)([+-])(\d{2})(\d{2}))?$/
 const monthNamesByShortName = { Sep: 'Sept' }
 
 export function isValidTimeZone(timeZone) {
@@ -24,11 +24,15 @@ function parseStatedTimeZoneLine(profileLine) {
   if (profileField?.kind !== 'fact' || profileField.provenance !== 'stated') return null
   const fieldNameMatch = timeZoneFieldNamePattern.exec(profileField.fieldName)
   if (!fieldNameMatch) return null
-  const [, fromDate] = fieldNameMatch
+  const [, fromDate, departureHour, departureMinute, offsetSign, offsetHours, offsetMinutes] = fieldNameMatch
   const { value: timeZone, untilDate } = profileField
   if (!isCalendarDate(fromDate) || !isValidTimeZone(timeZone)) return null
   if (untilDate && !isCalendarDate(untilDate)) return null
-  return { fromDate, timeZone, untilDate }
+  const startOfFromDateMs = Date.parse(`${fromDate}T00:00:00Z`)
+  if (!departureHour) return { fromDate, departureInstantMs: null, orderingInstantMs: startOfFromDateMs, timeZone, untilDate }
+  const departureInstantMs = Date.parse(`${fromDate}T${departureHour}:${departureMinute}:00${offsetSign}${offsetHours}:${offsetMinutes}`)
+  if (Number.isNaN(departureInstantMs)) return null
+  return { fromDate, departureInstantMs, orderingInstantMs: departureInstantMs, timeZone, untilDate }
 }
 
 function readStatedTimeZoneLines(profileDirectory) {
@@ -59,11 +63,12 @@ function readHomeTimeZone() {
 }
 
 export function resolveOperatorTimeZone({ profileDirectory = getProfileDirectory(), now = new Date() } = {}) {
-  const timeZoneLinesInFromDateOrder = readStatedTimeZoneLines(profileDirectory)
-    .sort((firstLine, secondLine) => firstLine.fromDate.localeCompare(secondLine.fromDate))
+  const timeZoneLinesInStartOrder = readStatedTimeZoneLines(profileDirectory)
+    .sort((firstLine, secondLine) => firstLine.orderingInstantMs - secondLine.orderingInstantMs)
   let timeZoneInEffect = readHomeTimeZone()
-  for (const { fromDate, timeZone, untilDate } of timeZoneLinesInFromDateOrder) {
-    if (fromDate > getLocalDateAndMinutes(now, timeZoneInEffect).calendarDate) break
+  for (const { fromDate, departureInstantMs, timeZone, untilDate } of timeZoneLinesInStartOrder) {
+    if (departureInstantMs !== null && now.getTime() < departureInstantMs) break
+    if (departureInstantMs === null && fromDate > getLocalDateAndMinutes(now, timeZoneInEffect).calendarDate) break
     if (untilDate && untilDate < getLocalDateAndMinutes(now, timeZone).calendarDate) continue
     timeZoneInEffect = timeZone
   }

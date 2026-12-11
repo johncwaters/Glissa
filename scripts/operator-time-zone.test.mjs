@@ -100,6 +100,30 @@ test('a from-date takes effect on that date in the zone in effect before it', as
   })
 })
 
+test('a from-date with a departure time and offset takes effect at that instant', async () => {
+  await withProfileDirectory(async (profileDirectory) => {
+    await writeFile(join(profileDirectory, 'travel.md'), [
+      '- Time zone from 2026-12-06: America/Los_Angeles (stated 2026-12-05)',
+      '- Time zone from 2026-12-11 1715-0800: America/Denver (stated 2026-12-05)',
+    ].join('\n'))
+    assert.equal(resolveOperatorTimeZone({ profileDirectory, now: new Date('2026-12-12T01:14:00.000Z') }), 'America/Los_Angeles')
+    assert.equal(resolveOperatorTimeZone({ profileDirectory, now: new Date('2026-12-12T01:15:00.000Z') }), 'America/Denver')
+  })
+})
+
+test('departures across the date line take effect in the order they happen', async () => {
+  await withProfileDirectory(async (profileDirectory) => {
+    await writeFile(join(profileDirectory, 'travel.md'), [
+      '- Time zone from 2026-12-10 1100-0700: Asia/Tokyo (stated 2026-12-01)',
+      '- Time zone from 2026-12-12 2000+0900: Pacific/Honolulu (stated 2026-12-01)',
+      '- Time zone from 2026-12-12 1000-1000: America/Los_Angeles (stated 2026-12-01)',
+    ].join('\n'))
+    assert.equal(resolveOperatorTimeZone({ profileDirectory, now: new Date('2026-12-12T03:00:00.000Z') }), 'Asia/Tokyo')
+    assert.equal(resolveOperatorTimeZone({ profileDirectory, now: new Date('2026-12-12T11:00:00.000Z') }), 'Pacific/Honolulu')
+    assert.equal(resolveOperatorTimeZone({ profileDirectory, now: new Date('2026-12-12T20:00:00.000Z') }), 'America/Los_Angeles')
+  })
+})
+
 test('an until-date ends on that date in the line zone', async () => {
   await withProfileDirectory(async (profileDirectory) => {
     await writeFile(join(profileDirectory, 'travel.md'), '- Time zone from 2027-09-20: Europe/Berlin (stated 2027-09-19, until 2027-09-27)\n')
