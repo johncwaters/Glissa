@@ -77,17 +77,19 @@ while IFS= read -r inputLine; do
   if [ "\${GLISSA_TEST_EMIT_TOOL_RESULT:-0}" = "1" ]; then
     printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool-1",%s}]}}\n' "\${GLISSA_TEST_TOOL_RESULT_FIELDS:-\"content\":\"ok\"}"
   fi
+  dispatchId="$(printf '%s' "$inputLine" | sed -E 's/.*"uuid":"([^"]+)".*/\\1/')"
   if [ "\${GLISSA_TEST_REPLAY_USER:-1}" = "1" ]; then
     printf '%s\n' "$inputLine"
   fi
   if [ "\${GLISSA_TEST_REPLAY_USER:-1}" = "expanded" ]; then
-    printf '{"type":"user","message":{"role":"user","content":[{"type":"text","text":"expanded skill body, not the prompt line"}]}}\n'
+    printf '{"type":"user","uuid":"%s","message":{"role":"user","content":[{"type":"text","text":"expanded skill body, not the prompt line"}]}}\n' "$dispatchId"
   fi
   if [ "\${GLISSA_TEST_EMIT_REPLY:-0}" = "1" ]; then
     printf '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__plugin_telegram_telegram__reply","input":{"text":"%s"}}]}}\n' "\${GLISSA_TEST_MARKER:-fixture-marker}"
   fi
   if [ "\${GLISSA_TEST_EMIT_RESULT:-1}" = "1" ]; then
     printf '{"type":"result","subtype":"success","is_error":false,"result":"%s"}\n' "\${GLISSA_TEST_MARKER:-fixture-marker}"
+    printf '{"type":"command_lifecycle","command_uuid":"%s","state":"completed"}\n' "$dispatchId"
   fi
 done
 `

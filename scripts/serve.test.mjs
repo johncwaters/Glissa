@@ -29,12 +29,18 @@ trap 'exit 0' TERM
 if [ "\${GLISSA_TEST_START_CHANNEL_TURN:-0}" = "1" ]; then
   printf '{"type":"user","message":{"role":"user","content":"channel turn"}}\n'
 fi
-if [ "\${GLISSA_TEST_START_CHANNEL_TURN:-0}" != "1" ]; then
+if [ "\${GLISSA_TEST_START_CHANNEL_TURN:-0}" = "0" ]; then
   IFS= read -r inputLine
   printf '%s\n' "$inputLine" >> "$GLISSA_TEST_CAPTURE_FILE"
   printf '%s\n' "$inputLine"
 fi
+if [ "\${GLISSA_TEST_START_CHANNEL_TURN:-0}" = "no-echo" ]; then
+  printf '{"type":"system","subtype":"init","mcp_servers":[{"name":"plugin:telegram:telegram","status":"connected"}],"plugins":[{"name":"telegram","source":"telegram@claude-plugins-official"}]}\n'
+fi
 while [ ! -f "$GLISSA_TEST_RELEASE_FILE" ]; do sleep 0.02; done
+if [ "\${GLISSA_TEST_START_CHANNEL_TURN:-0}" = "late-echo" ]; then
+  printf '{"type":"user","message":{"role":"user","content":"channel turn"}}\n'
+fi
 printf '{"type":"result","subtype":"success","is_error":false,"result":"done"}\n'
 while IFS= read -r inputLine; do :; done
 `)
@@ -175,7 +181,9 @@ test('a first-start marker writes one hello carrying the paired chat id and remo
     await writeFile(join(fixture.temporaryDirectory, 'telegram', 'access.json'), JSON.stringify({ dmPolicy: 'allowlist', allowFrom: ['777'], groups: {} }))
     const supervisor = fixture.startServe({ GLISSA_TEST_EMIT_REPLY: '1' })
     await waitForCondition(async () => (await fixture.readCapturedLines()).length === 1, 'first-start hello')
-    assert.deepEqual(JSON.parse((await fixture.readCapturedLines())[0]), {
+    const { uuid: helloDispatchId, ...helloMessage } = JSON.parse((await fixture.readCapturedLines())[0])
+    assert.ok(helloDispatchId)
+    assert.deepEqual(helloMessage, {
       type: 'user', message: { role: 'user', content: 'First start: follow the First start rule. Paired chat_id: 777.' },
     })
     await waitForCondition(async () => stat(markerPath).then(() => false, (error) => error.code === 'ENOENT'), 'first-start marker removal')
@@ -208,7 +216,9 @@ test('a dispatch token reaches the child as the exact stream-json prompt line', 
     ]
     for (const [mode] of dispatches) assert.ok(['accepted', 'queued'].includes(await sendDispatchToken(fixture.socketPath, mode)))
     await waitForCondition(async () => (await fixture.readCapturedLines()).length === dispatches.length, 'captured dispatches')
-    assert.deepEqual(await fixture.readCapturedLines(), dispatches.map(([, content]) => JSON.stringify({ type: 'user', message: { role: 'user', content } })))
+    const sentMessages = (await fixture.readCapturedLines()).map((line) => JSON.parse(line))
+    assert.deepEqual(sentMessages.map(({ uuid, ...message }) => message), dispatches.map(([, content]) => ({ type: 'user', message: { role: 'user', content } })))
+    assert.equal(new Set(sentMessages.map(({ uuid }) => uuid)).size, dispatches.length)
     await fixture.stopServe(supervisor)
   })
 })
@@ -360,7 +370,7 @@ test('a Telegram turn with no dispatch outstanding stamps no mode', async () => 
   })
 })
 
-test('a user echo whose text is not the prompt still attributes the oldest dispatched mode', async () => {
+test('a user echo whose text is not the prompt still attributes the mode whose uuid it carries', async () => {
   await withServeFixture(async (fixture) => {
     const supervisor = fixture.startServe({ GLISSA_TEST_REPLAY_USER: 'expanded', GLISSA_TEST_EMIT_REPLY: '1' })
     await fixture.waitForLogEvent(({ event }) => event === 'poller_ready', 'poller readiness')
@@ -541,6 +551,28 @@ test('SIGTERM waits for an open Telegram channel turn without a dispatch, and th
     assert.equal(await waitForProcessExit(supervisor), 0)
   })
 })
+
+for (const otherTurnEcho of ['1', 'late-echo', 'no-echo']) {
+  test(`a mode dispatched during another turn stays outstanding after that turn ends (other turn: ${otherTurnEcho})`, async () => {
+    await withServeFixture(async (fixture) => {
+      const releaseFilePath = join(fixture.temporaryDirectory, 'release-result')
+      const expiredHold = { until: '2026-01-01T00:00:00.000Z', reason: 'limit reached', isAlerted: true }
+      await writeFile(join(fixture.temporaryDirectory, 'state', 'serve-state.json'), JSON.stringify({ hold: expiredHold }))
+      const supervisor = fixture.startServe({
+        GLISSA_CLAUDE_COMMAND: await writeControlledClaudeShim(fixture),
+        GLISSA_TEST_RELEASE_FILE: releaseFilePath,
+        GLISSA_TEST_START_CHANNEL_TURN: otherTurnEcho,
+        GLISSA_IDLE_WAIT_SECONDS: '0.1',
+      })
+      await fixture.waitForLogEvent(({ event }) => event === 'poller_ready', 'poller readiness')
+      await sendDispatchToken(fixture.socketPath, 'tasks')
+      await writeFile(releaseFilePath, '')
+      await fixture.waitForLogEvent(({ event }) => event === 'session_resumed', 'the end of the other turn')
+      assert.equal(await sendDispatchToken(fixture.socketPath, 'tasks'), 'already queued')
+      await fixture.stopServe(supervisor)
+    })
+  })
+}
 
 test('a child that closes while the supervisor is stopping exits cleanly', async () => {
   await withServeFixture(async (fixture) => {

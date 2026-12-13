@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { chmod, lstat, mkdir, readFile, readlink, realpath, rename, symlink, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -31,12 +32,53 @@ const socketProbeTimeoutMs = 500
 const cliErrorKindsOnlyTheOperatorOrAResetCanFix = new Set(['rate_limit', 'authentication_failed', 'oauth_org_not_allowed', 'account_on_hold', 'verification_required', 'billing_error', 'cloud_credential_error'])
 const holdWithoutResetMs = 3_600_000
 const freshSessionMinutesAfterMidnight = 3 * 60 + 14
+const lifecycleTransitions = {
+  running: { restart: 'restarting', terminate: 'stopping', exit: 'exiting' },
+  restarting: { terminate: 'stopping', exit: 'exiting' },
+  stopping: { exit: 'exiting' },
+  exiting: { finish: 'exited' },
+  exited: {},
+}
+const unfinishedCommandStates = new Set(['queued', 'started'])
+const idleTurn = { phase: 'idle', mode: null, failure: null, rejectedResetMs: null }
 const promptsByMode = {
   hello: 'First start: follow the First start rule.',
   surface: '/glissa:daily-brief surface ',
   tasks: '/glissa:tasks due ',
   watch: '/glissa:mail-watch ',
   changelog: '/glissa:content changelog ',
+}
+
+function advanceLifecycle(lifecycle, eventName, details = {}) {
+  const nextPhase = lifecycleTransitions[lifecycle.phase][eventName]
+  if (nextPhase === undefined) return lifecycle
+  return { ...lifecycle, ...details, phase: nextPhase }
+}
+
+function startTurn(work, echoedDispatchId = null) {
+  const runningTurn = { ...work.turn, phase: 'running' }
+  const dispatchIndex = work.waitingDispatches.findIndex(({ dispatchId }) => dispatchId === echoedDispatchId)
+  if (dispatchIndex === -1) return { ...work, turn: runningTurn }
+  return {
+    turn: { ...runningTurn, mode: work.waitingDispatches[dispatchIndex].mode },
+    waitingDispatches: work.waitingDispatches.slice(dispatchIndex + 1),
+  }
+}
+
+function endTurn(work) {
+  return { ...work, turn: idleTurn }
+}
+
+function dropWaitingDispatch(work, endedDispatchId) {
+  return { ...work, waitingDispatches: work.waitingDispatches.filter(({ dispatchId }) => dispatchId !== endedDispatchId) }
+}
+
+function hasWorkOutstanding({ turn, waitingDispatches }) {
+  return turn.phase !== 'idle' || waitingDispatches.length > 0
+}
+
+function isModeOutstanding({ turn, waitingDispatches }, mode) {
+  return turn.mode === mode || waitingDispatches.some((dispatch) => dispatch.mode === mode)
 }
 
 function isProcessAlive(processId) {
@@ -228,6 +270,11 @@ async function removeSocket(socketPath) {
   }
 }
 
+function readSavedHold(savedHold) {
+  if (typeof savedHold?.until !== 'string' || typeof savedHold.reason !== 'string') return null
+  return { until: savedHold.until, reason: savedHold.reason, isAlerted: savedHold.isAlerted === true }
+}
+
 export async function readServeState(stateFilePath) {
   try {
     const savedState = await readJsonFile(stateFilePath)
@@ -238,12 +285,9 @@ export async function readServeState(stateFilePath) {
       ? savedState.lastReplyAt
       : {}
     const lastConnectorRestartAt = typeof savedState?.lastConnectorRestartAt === 'string' ? savedState.lastConnectorRestartAt : null
-    const heldUntil = typeof savedState?.heldUntil === 'string' ? savedState.heldUntil : null
-    const holdReason = typeof savedState?.holdReason === 'string' ? savedState.holdReason : null
-    const isHoldAlerted = savedState?.isHoldAlerted === true
-    return { lastDispatchAt, lastReplyAt, lastConnectorRestartAt, heldUntil, holdReason, isHoldAlerted }
+    return { lastDispatchAt, lastReplyAt, lastConnectorRestartAt, hold: readSavedHold(savedState?.hold) }
   } catch (error) {
-    if (error?.code === 'ENOENT') return { lastDispatchAt: {}, lastReplyAt: {}, lastConnectorRestartAt: null, heldUntil: null, holdReason: null, isHoldAlerted: false }
+    if (error?.code === 'ENOENT') return { lastDispatchAt: {}, lastReplyAt: {}, lastConnectorRestartAt: null, hold: null }
     throw error
   }
 }
@@ -280,8 +324,8 @@ function getTelegramInitStatus(event) {
   }
 }
 
-function createDispatchMessage(content) {
-  return `${JSON.stringify({ type: 'user', message: { role: 'user', content } })}\n`
+function createDispatchMessage(content, dispatchId) {
+  return `${JSON.stringify({ type: 'user', uuid: dispatchId, message: { role: 'user', content } })}\n`
 }
 
 function createControlRequest(requestId, request) {
@@ -380,24 +424,15 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
   }
   const serveState = await readServeState(stateFilePath)
   const openConnections = new Set()
-  const dispatchedModesAwaitingStart = []
-  let modeInFlight = null
+  let work = { turn: idleTurn, waitingDispatches: [] }
+  let lifecycle = { phase: 'running', exitCode: null, reason: null }
   let isPollerReady = false
-  let isChannelEnabled = false
-  let isChannelEnableOutstanding = false
+  let channelPhase = 'disabled'
   let lastChannelEnableFailure = null
   let isMcpStatusOutstanding = false
   const failedMcpServerNames = new Set()
   let lastLoggedInitStatus = null
-  let requestedExitCode = null
-  let requestedExitReason = null
-  let isStopping = false
-  let restartAwaitingIdleReason = null
   let hasLoggedFreshSessionCheckFailure = false
-  let isTurnOpen = false
-  let latestRejectedResetMs = null
-  let turnFailure = null
-  let hasFinished = false
   let stateWritePromise = Promise.resolve()
   let pollerCheckTimer
   let pollerGraceTimer
@@ -416,9 +451,7 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
       lastDispatchAt: { ...serveState.lastDispatchAt },
       lastReplyAt: { ...serveState.lastReplyAt },
       lastConnectorRestartAt: serveState.lastConnectorRestartAt,
-      heldUntil: serveState.heldUntil,
-      holdReason: serveState.holdReason,
-      isHoldAlerted: serveState.isHoldAlerted,
+      hold: serveState.hold,
     }
     stateWritePromise = stateWritePromise
       .catch(() => undefined)
@@ -426,9 +459,18 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
     stateWritePromise.catch(() => requestExit(1, 'state write failed'))
   }
 
-  async function finish(exitCode) {
-    if (hasFinished) return
-    hasFinished = true
+  function isExitRequested() {
+    return lifecycle.phase === 'exiting' || lifecycle.phase === 'exited'
+  }
+
+  function isAcceptingWork() {
+    return lifecycle.phase === 'running' || lifecycle.phase === 'restarting'
+  }
+
+  async function finish() {
+    if (lifecycle.phase !== 'exiting') return
+    lifecycle = advanceLifecycle(lifecycle, 'finish')
+    const { exitCode, reason } = lifecycle
     clearInterval(pollerCheckTimer)
     clearTimeout(pollerGraceTimer)
     for (const connection of openConnections) connection.destroy()
@@ -438,15 +480,14 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
     await removeSocket(socketPath).catch(() => undefined)
     const ranForSeconds = Math.max(0, Math.floor((Date.now() - launchedAtMs) / 1_000))
     const exitFields = { exit_code: exitCode, ran_for_seconds: ranForSeconds }
-    if (requestedExitReason !== null) exitFields.reason = requestedExitReason
+    if (reason !== null) exitFields.reason = reason
     logEvent('serve', 'exit', exitFields)
     finishRun(exitCode)
   }
 
   function requestExit(exitCode, reason = null) {
-    if (requestedExitCode !== null) return
-    requestedExitCode = exitCode
-    requestedExitReason = reason
+    if (isExitRequested()) return
+    lifecycle = advanceLifecycle(lifecycle, 'exit', { exitCode, reason })
     clearTimeout(idleWaitTimer)
     if (child && !child.killed) {
       child.kill('SIGTERM')
@@ -454,22 +495,21 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
     }
     for (const connection of openConnections) connection.destroy()
     if (!server.listening) {
-      finish(exitCode)
+      finish()
       return
     }
-    server.close(() => finish(exitCode))
+    server.close(finish)
   }
 
   function finishStoppingWhenIdle() {
-    if (!isStopping && restartAwaitingIdleReason === null) return
-    if (requestedExitCode !== null) return
-    if (isTurnOpen || modeInFlight !== null || dispatchedModesAwaitingStart.length > 0) return
-    requestExit(0, isStopping ? null : restartAwaitingIdleReason)
+    if (lifecycle.phase !== 'stopping' && lifecycle.phase !== 'restarting') return
+    if (hasWorkOutstanding(work)) return
+    requestExit(0, lifecycle.reason)
   }
 
   function terminate() {
-    if (isStopping || requestedExitCode !== null) return
-    isStopping = true
+    if (!isAcceptingWork()) return
+    lifecycle = advanceLifecycle(lifecycle, 'terminate', { reason: null })
     for (const connection of openConnections) connection.destroy()
     if (server.listening) server.close()
     idleWaitTimer = setTimeout(() => requestExit(0), idleWaitSeconds * 1_000)
@@ -478,7 +518,7 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
   process.once('SIGTERM', terminate)
 
   function handleConnectorAccessLost() {
-    if (isStopping || restartAwaitingIdleReason !== null || requestedExitCode !== null) return
+    if (lifecycle.phase !== 'running') return
     const lastRestartAtMs = Date.parse(serveState.lastConnectorRestartAt ?? '')
     const isInCooldown = Date.now() - lastRestartAtMs < connectorRestartCooldownHours * 3_600_000
     logEvent('serve', 'connector_access_lost', { restarted: !isInCooldown })
@@ -489,14 +529,14 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
   }
 
   function restartWhenIdle(reason) {
-    restartAwaitingIdleReason = reason
+    lifecycle = advanceLifecycle(lifecycle, 'restart', { reason })
     finishStoppingWhenIdle()
   }
 
   function markHoldUnalerted(failureFields) {
     logEvent('serve', 'refusal_alert_failed', failureFields)
-    if (serveState.holdReason === null) return
-    serveState.isHoldAlerted = false
+    if (serveState.hold === null) return
+    serveState.hold = { ...serveState.hold, isAlerted: false }
     queueStateWrite()
   }
 
@@ -512,44 +552,36 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
     })
   }
 
-  function holdAfterRefusedTurn({ errorKind, refusalText }) {
+  function holdAfterRefusedTurn({ errorKind, refusalText, rejectedResetMs }) {
     const nowMs = Date.now()
-    const hasResetTime = errorKind === 'rate_limit' && latestRejectedResetMs !== null && latestRejectedResetMs > nowMs
-    const heldUntilMs = hasResetTime ? latestRejectedResetMs : nowMs + holdWithoutResetMs
-    const shouldAlert = !serveState.isHoldAlerted
-    serveState.heldUntil = new Date(heldUntilMs).toISOString()
-    serveState.holdReason = refusalText
-    serveState.isHoldAlerted = true
+    const hasResetTime = errorKind === 'rate_limit' && rejectedResetMs !== null && rejectedResetMs > nowMs
+    const heldUntilMs = hasResetTime ? rejectedResetMs : nowMs + holdWithoutResetMs
+    const shouldAlert = serveState.hold?.isAlerted !== true
+    serveState.hold = { until: new Date(heldUntilMs).toISOString(), reason: refusalText, isAlerted: true }
     queueStateWrite()
-    logEvent('serve', 'session_refused', { error: errorKind, held_until: serveState.heldUntil, alerted: shouldAlert })
+    logEvent('serve', 'session_refused', { error: errorKind, held_until: serveState.hold.until, alerted: shouldAlert })
     if (!shouldAlert) return
     const timeZone = resolveOperatorTimeZone({ profileDirectory: getProfileDirectory(environment), now: new Date(nowMs) })
     sendRefusalAlert(`Claude refused Glissa's turn: ${refusalText}\n${describeHeldUntil({ heldUntilMs, hasResetTime, timeZone })}`)
   }
 
   function clearHold() {
-    if (serveState.holdReason === null && serveState.heldUntil === null) return
-    serveState.heldUntil = null
-    serveState.holdReason = null
-    serveState.isHoldAlerted = false
+    if (serveState.hold === null) return
+    serveState.hold = null
     queueStateWrite()
     logEvent('serve', 'session_resumed')
   }
 
-  function finishTurnHold() {
-    const failure = turnFailure
-    turnFailure = null
+  function updateHoldAfterTurn({ failure, rejectedResetMs }) {
     if (failure === null) {
-      latestRejectedResetMs = null
       clearHold()
       return
     }
-    if (cliErrorKindsOnlyTheOperatorOrAResetCanFix.has(failure.errorKind)) holdAfterRefusedTurn(failure)
-    latestRejectedResetMs = null
+    if (cliErrorKindsOnlyTheOperatorOrAResetCanFix.has(failure.errorKind)) holdAfterRefusedTurn({ ...failure, rejectedResetMs })
   }
 
   function restartWhenFreshSessionDue() {
-    if (isStopping || restartAwaitingIdleReason !== null || requestedExitCode !== null) return
+    if (lifecycle.phase !== 'running') return
     const now = new Date()
     const timeZone = resolveOperatorTimeZone({ profileDirectory: getProfileDirectory(environment), now })
     if (!isFreshSessionDue({ launchedAt: new Date(launchedAtMs), now, timeZone })) return
@@ -568,11 +600,12 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
       requestExit(1, 'child input unavailable')
       return
     }
-    dispatchedModesAwaitingStart.push(mode)
+    const dispatchId = randomUUID()
+    work = { ...work, waitingDispatches: [...work.waitingDispatches, { dispatchId, mode }] }
     serveState.lastDispatchAt[mode] = new Date().toISOString()
     queueStateWrite()
     try {
-      child.stdin.write(createDispatchMessage(content), (error) => {
+      child.stdin.write(createDispatchMessage(content, dispatchId), (error) => {
         if (error) {
           requestExit(1, 'child input failed')
           return
@@ -599,8 +632,8 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
   }
 
   function requestChannelEnable() {
-    if (isChannelEnabled || isChannelEnableOutstanding) return
-    isChannelEnableOutstanding = writeControlRequest(channelEnableRequestId, { subtype: 'channel_enable', serverName: telegramServerName })
+    if (channelPhase !== 'disabled') return
+    if (writeControlRequest(channelEnableRequestId, { subtype: 'channel_enable', serverName: telegramServerName })) channelPhase = 'requested'
   }
 
   function requestMcpStatus() {
@@ -625,9 +658,8 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
   }
 
   function handleChannelEnableResponse(response) {
-    isChannelEnableOutstanding = false
-    if (response.subtype === 'success') {
-      isChannelEnabled = true
+    channelPhase = response.subtype === 'success' ? 'enabled' : 'disabled'
+    if (channelPhase === 'enabled') {
       logEvent('serve', 'channel_enabled')
       return
     }
@@ -638,20 +670,20 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
   }
 
   function acceptDispatchToken(mode) {
-    if (isStopping) return `${rejectedDispatchAnswerPrefix}stopping`
+    if (!isAcceptingWork()) return `${rejectedDispatchAnswerPrefix}stopping`
     if (!Object.hasOwn(promptsByMode, mode)) {
       logEvent('serve', 'dispatch_rejected', { reason: 'unknown mode' })
       return `${rejectedDispatchAnswerPrefix}unknown mode`
     }
-    if (Date.now() < Date.parse(serveState.heldUntil ?? '')) {
-      logEvent('serve', 'dispatch_held', { mode, held_until: serveState.heldUntil })
+    if (Date.now() < Date.parse(serveState.hold?.until ?? '')) {
+      logEvent('serve', 'dispatch_held', { mode, held_until: serveState.hold.until })
       return heldDispatchAnswer
     }
-    if (modeInFlight === mode || dispatchedModesAwaitingStart.includes(mode)) {
+    if (isModeOutstanding(work, mode)) {
       logEvent('serve', 'dispatch_skipped', { mode, reason: 'mode already queued' })
       return alreadyQueuedDispatchAnswer
     }
-    const hasEarlierTurnOutstanding = modeInFlight !== null || dispatchedModesAwaitingStart.length > 0
+    const hasEarlierTurnOutstanding = hasWorkOutstanding(work)
     logEvent('serve', 'dispatch', { mode, queued: hasEarlierTurnOutstanding })
     // The child queues stdin messages itself, so every accepted mode is written straight through.
     writeModeToChild(mode)
@@ -676,10 +708,11 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
     }
     if (event.type === 'control_response') return
     if (event.type === 'rate_limit_event') {
-      latestRejectedResetMs = readRejectedResetMs(event) ?? latestRejectedResetMs
+      work = { ...work, turn: { ...work.turn, rejectedResetMs: readRejectedResetMs(event) ?? work.turn.rejectedResetMs } }
       return
     }
     if (event.type === 'system' && event.subtype === 'init') {
+      work = startTurn(work)
       const { pluginsOk, mcpOk } = getTelegramInitStatus(event)
       const initStatus = `${pluginsOk}:${mcpOk}`
       if (lastLoggedInitStatus !== initStatus) logEvent('serve', 'init', { plugins_ok: pluginsOk, mcp_ok: mcpOk })
@@ -689,31 +722,28 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
     }
     if (event.type === 'user') {
       if (hasConnectorAccessError(event)) handleConnectorAccessLost()
-      if (!isTurnStartUserEvent(event)) return
-      isTurnOpen = true
-      if (dispatchedModesAwaitingStart.length === 0) return
-      modeInFlight = dispatchedModesAwaitingStart.shift()
+      if (isTurnStartUserEvent(event)) work = startTurn(work, event.uuid)
       return
     }
     if (event.type === 'assistant' && typeof event.error === 'string' && event.error !== '') {
-      turnFailure = { errorKind: event.error, refusalText: readRefusalText(event) }
+      work = { ...work, turn: { ...work.turn, failure: { errorKind: event.error, refusalText: readRefusalText(event) } } }
     }
-    if (event.type === 'assistant' && Array.isArray(event.message?.content) && modeInFlight !== null) {
+    if (event.type === 'assistant' && Array.isArray(event.message?.content) && work.turn.mode !== null) {
       const hasTelegramReply = event.message.content.some((block) => block?.type === 'tool_use' && block.name === 'mcp__plugin_telegram_telegram__reply')
       if (hasTelegramReply) {
-        serveState.lastReplyAt[modeInFlight] = new Date().toISOString()
+        serveState.lastReplyAt[work.turn.mode] = new Date().toISOString()
         queueStateWrite()
       }
     }
-    if (event.type !== 'result') return
-    isTurnOpen = false
-    finishTurnHold()
-    if (modeInFlight === null) {
-      dispatchedModesAwaitingStart.shift()
+    if (event.type === 'command_lifecycle' && !unfinishedCommandStates.has(event.state)) {
+      work = dropWaitingDispatch(work, event.command_uuid)
       finishStoppingWhenIdle()
       return
     }
-    modeInFlight = null
+    if (event.type !== 'result') return
+    const endedTurn = work.turn
+    work = endTurn(work)
+    updateHoldAfterTurn(endedTurn)
     finishStoppingWhenIdle()
   }
 
@@ -745,11 +775,11 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
   child.stdin.on('error', () => requestExit(1, 'child input error'))
   child.on('close', (exitCode) => {
     markChildClosed()
-    if (requestedExitCode !== null) {
-      finish(requestedExitCode)
+    if (isExitRequested()) {
+      finish()
       return
     }
-    if (isStopping) {
+    if (lifecycle.phase === 'stopping') {
       requestExit(0)
       return
     }
@@ -779,7 +809,7 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
     process.removeListener('SIGTERM', terminate)
     return exitCode
   }
-  if (requestedExitCode !== null) {
+  if (isExitRequested()) {
     if (server.listening) await new Promise((resolve) => server.close(resolve))
     await removeSocket(socketPath).catch(() => undefined)
     process.removeListener('SIGTERM', terminate)
@@ -788,7 +818,7 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
 
   let hasCheckedFirstStart = false
   async function sendFirstStartHello() {
-    if (hasCheckedFirstStart || isStopping || requestedExitCode !== null) return
+    if (hasCheckedFirstStart || !isAcceptingWork()) return
     hasCheckedFirstStart = true
     const markerPath = join(stateDirectory, 'first-start')
     try {
@@ -800,12 +830,12 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
     const access = await readJsonFile(join(channelDirectory, 'access.json'))
     const pairedChatId = access.allowFrom?.[0]
     if (access.dmPolicy !== 'allowlist' || access.allowFrom?.length !== 1 || !/^[1-9]\d*$/.test(String(pairedChatId ?? ''))) throw new Error('first start needs one paired chat')
-    if (isStopping || requestedExitCode !== null) return
+    if (!isAcceptingWork()) return
     writeModeToChild('hello', `${promptsByMode.hello} Paired chat_id: ${pairedChatId}.`, () => unlink(markerPath))
   }
 
   async function checkPoller() {
-    if (requestedExitCode !== null) return
+    if (isExitRequested()) return
     const isAlive = await isTelegramPollerAlive({ channelDirectory, childPid: child.pid })
     if (isAlive) {
       if (!isPollerReady) logEvent('serve', 'poller_ready')
