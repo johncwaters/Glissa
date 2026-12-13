@@ -448,6 +448,8 @@ async function setPost(argumentsToParse, contentFilePath, now, readStandardInput
       post.sourceThreadFollowUps = post.threadFollowUps
     }
     assertReadingsFitWindows(post, settings, now)
+    const leavesPublished = settings.some(({ path, value }) => path === 'status' && value !== 'published')
+    if (leavesPublished && post.status === 'published') Object.assign(post, { publishedAt: null, url: null, metrics: {} })
     settings.forEach((setting) => applySetting(post, setting))
     if (isRewrite) post.rewrittenAt = now.toISOString()
     if (settings.some(({ path, value }) => path === 'status' && value === 'published') && !post.publishedAt) post.publishedAt = now.toISOString()

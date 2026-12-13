@@ -470,13 +470,20 @@ test('set rejects all invalid assignments before any write', async () => {
   })
 })
 
-test('publishing stamps now, preserves an existing timestamp, and accepts a timestamp in the same call', async () => {
+test('publishing stamps now, preserves an existing timestamp, drops the publication record on leaving published, and accepts a timestamp in the same call', async () => {
   await withTemporaryLedger(async (contentFilePath) => {
     await initializeLedger(contentFilePath, createLedger([createPost(), createPost({ id: 'L02' })]))
     await collectContentCommandOutput(contentFilePath, ['set', 'L01', 'status=published'])
     assert.equal((await readPost(contentFilePath)).publishedAt, fixedNow.toISOString())
     await collectContentCommandOutput(contentFilePath, ['set', 'L01', 'status=published'], '', new Date('2026-10-15T00:00:00Z'))
     assert.equal((await readPost(contentFilePath)).publishedAt, fixedNow.toISOString())
+    const republishedAt = new Date('2026-10-20T00:00:00Z')
+    await collectContentCommandOutput(contentFilePath, ['set', 'L01', 'metrics.72h.impressions=900', 'url=https://example.com/first'], '', new Date('2026-10-17T04:00:00Z'))
+    await collectContentCommandOutput(contentFilePath, ['set', 'L01', 'status=draft'])
+    const { publishedAt, url, metrics } = await readPost(contentFilePath)
+    assert.deepEqual({ publishedAt, url, metrics }, { publishedAt: null, url: null, metrics: {} })
+    await collectContentCommandOutput(contentFilePath, ['set', 'L01', 'status=published'], '', republishedAt)
+    assert.equal((await readPost(contentFilePath)).publishedAt, republishedAt.toISOString())
     await collectContentCommandOutput(contentFilePath, ['set', 'L02', 'status=published', 'publishedAt=2026-10-09T21:30Z'])
     assert.equal((await readPost(contentFilePath, 'L02')).publishedAt, '2026-10-09T21:30:00.000Z')
   })
