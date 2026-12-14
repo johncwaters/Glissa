@@ -13,6 +13,7 @@ import { closeServer, listenOnUnixSocket, waitForCondition, withServeFixture } f
 const restoreTestEnvironment = setTestEnvironment({
   GLISSA_HOME_TIME_ZONE: 'America/Chicago',
   GLISSA_CONFIG_DIR: join(createTemporaryDirectoryRemovedAfterTest('glissa-dispatch-config-'), 'absent'),
+  GLISSA_LOG_FILE: join(createTemporaryDirectoryRemovedAfterTest('glissa-dispatch-log-'), 'glissa.jsonl'),
 })
 after(restoreTestEnvironment)
 
@@ -200,13 +201,24 @@ test('a watch tick wakes the session only for new mail, a task closed after the 
       assert.deepEqual((await readWatchFile()).pendingFlightChanges.map(({ changes }) => changes), [['delayed']])
       assert.equal((await dispatchWatch()).exitCode, 0)
       assert.equal(connectionCount, 4)
-      const takenChanges = await captureTestCommand(process.execPath, [new URL('./watch.mjs', import.meta.url).pathname, 'flight-changes'], { env: { ...process.env, GLISSA_WATCH_STATE_FILE: watchStateFilePath } })
-      assert.equal(JSON.parse(takenChanges.stdout).changes.length, 1)
+      const runWatchScript = (commandArguments, standardInputText) => captureTestCommand(process.execPath, [new URL('./watch.mjs', import.meta.url).pathname, ...commandArguments], { env: { ...process.env, GLISSA_WATCH_STATE_FILE: watchStateFilePath } }, standardInputText)
+      const [delayChange] = JSON.parse((await runWatchScript(['flight-changes'])).stdout).changes
       assert.equal((await dispatchWatch()).exitCode, 0)
-      assert.equal(connectionCount, 4)
+      assert.equal(connectionCount, 5)
+      await writeFlightStatus({ status: 'Cancelled', estimated_out: departsAt, cancelled: true })
+      assert.equal((await dispatchWatch()).exitCode, 0)
+      assert.equal(connectionCount, 6)
+      const tellChange = ({ flight, departsAt: changedFlightDepartsAt, detectedAt }) => runWatchScript(['flight-told', '--stdin'], JSON.stringify({ flight, departsAt: changedFlightDepartsAt, detectedAt }))
+      assert.equal((await tellChange(delayChange)).exitCode, 0)
+      const [cancellationChange, ...otherChanges] = (await readWatchFile()).pendingFlightChanges
+      assert.ok(cancellationChange.changes.includes('cancelled'))
+      assert.deepEqual(otherChanges, [])
+      assert.equal((await tellChange(cancellationChange)).exitCode, 0)
+      assert.equal((await dispatchWatch()).exitCode, 0)
+      assert.equal(connectionCount, 6)
       await writeFlightStatus({ status: 'Arrived / Gate Arrival', cancelled: false })
       assert.equal((await dispatchWatch()).exitCode, 0)
-      assert.equal(connectionCount, 4)
+      assert.equal(connectionCount, 6)
       assert.equal((await readWatchFile()).flights, undefined)
     } finally {
       await closeServer(server)
@@ -286,7 +298,6 @@ test('a surface update goes out only in waking hours, 90 minutes apart, with som
     const environment = {
       ...process.env, GLISSA_RUNTIME_DIR: temporaryDirectory, GLISSA_STATE_DIR: temporaryDirectory, GLISSA_CONFIG_DIR: temporaryDirectory,
       GLISSA_DATA_DIR: temporaryDirectory, GLISSA_TASKS_FILE: join(temporaryDirectory, 'tasks.json'), GLISSA_CALENDAR_COMMAND: calendarCommandPath,
-      GLISSA_LOG_FILE: join(temporaryDirectory, 'glissa.jsonl'),
     }
     const dispatchSurfaceAt = (isoTime) => dispatchCommand(['surface'], { environment, profileDirectory, now: new Date(isoTime) })
     try {

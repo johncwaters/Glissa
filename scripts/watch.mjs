@@ -50,7 +50,7 @@ function validateWatchState(watchState) {
   const trackedFlights = watchState.flights ?? []
   const pendingFlightChanges = watchState.pendingFlightChanges ?? []
   if (!Array.isArray(trackedFlights) || !trackedFlights.every(isTrackedFlight) || !Array.isArray(pendingFlightChanges)) throw new WatchStateError('Watch state is invalid')
-  return { accounts: watchState.accounts, flights: trackedFlights, pendingFlightChanges }
+  return { accounts: watchState.accounts, flights: trackedFlights, pendingFlightChanges: pendingFlightChanges.map((flightChange) => ({ detectedAt: new Date(0).toISOString(), ...flightChange })) }
 }
 
 export async function readWatchState(watchStateFilePath) {
@@ -166,14 +166,26 @@ async function trackFlight(argumentsToParse, watchStateFilePath, readStandardInp
   })
 }
 
-async function takeFlightChanges(argumentsToParse, watchStateFilePath, writeOutput) {
+async function showFlightChanges(argumentsToParse, watchStateFilePath, writeOutput) {
   if (argumentsToParse.length > 0) throw new WatchUsageError('usage: watch.mjs flight-changes')
+  writeOutput(JSON.stringify({ changes: (await readWatchState(watchStateFilePath)).pendingFlightChanges }))
+  return 0
+}
+
+function readFlightToldInput(watchInput) {
+  if (Object.keys(watchInput).length !== 3 || typeof watchInput.flight !== 'string' || typeof watchInput.departsAt !== 'string' || !isValidIsoTimestamp(watchInput.detectedAt)) throw new WatchUsageError('flight-told requires flight, departsAt, and detectedAt as flight-changes printed them')
+  return watchInput
+}
+
+async function settleToldFlightChanges(argumentsToParse, watchStateFilePath, readStandardInput) {
+  parseStandardInputArguments(argumentsToParse, 'flight-told')
+  const { flight, departsAt, detectedAt } = readFlightToldInput(await readStandardInputObject(readStandardInput))
   return withWatchStateLock(watchStateFilePath, async () => {
     const watchState = await readWatchState(watchStateFilePath)
-    writeOutput(JSON.stringify({ changes: watchState.pendingFlightChanges }))
-    if (watchState.pendingFlightChanges.length === 0) return 0
-    watchState.pendingFlightChanges = []
-    await writeWatchStateFile(watchStateFilePath, watchState)
+    const isTold = (flightChange) => flightChange.flight === flight && flightChange.departsAt === departsAt && flightChange.detectedAt <= detectedAt
+    const untoldFlightChanges = watchState.pendingFlightChanges.filter((flightChange) => !isTold(flightChange))
+    if (untoldFlightChanges.length === watchState.pendingFlightChanges.length) throw new WatchUsageError('No pending change matches that flight, departsAt, and detectedAt')
+    await writeWatchStateFile(watchStateFilePath, { ...watchState, pendingFlightChanges: untoldFlightChanges })
     return 0
   })
 }
@@ -232,7 +244,7 @@ export async function pollTrackedFlights({ watchStateFilePath = getWatchStateFil
       const current = readReportedDeparture(flightStatus)
       const changes = findReportableChanges(previous, current)
       if (changes.length === 0) return [{ ...trackedFlight, reported: { ...previous, gate: previous.gate ?? current.gate } }]
-      watchState.pendingFlightChanges.push({ flight: trackedFlight.flight, departsAt: trackedFlight.departsAt, changes, status: flightStatus })
+      watchState.pendingFlightChanges.push({ flight: trackedFlight.flight, departsAt: trackedFlight.departsAt, detectedAt: now.toISOString(), changes, status: flightStatus })
       return [{ ...trackedFlight, reported: current }]
     })
     await writeWatchStateFile(watchStateFilePath, watchState)
@@ -246,7 +258,8 @@ export async function runWatchCommand(commandArguments, { watchStateFilePath = g
     if (command === 'cursor') return await showCursor(argumentsToParse, watchStateFilePath, now, writeOutput)
     if (command === 'advance') return await advanceCursor(argumentsToParse, watchStateFilePath, readStandardInput)
     if (command === 'track') return await trackFlight(argumentsToParse, watchStateFilePath, readStandardInput)
-    if (command === 'flight-changes') return await takeFlightChanges(argumentsToParse, watchStateFilePath, writeOutput)
+    if (command === 'flight-changes') return await showFlightChanges(argumentsToParse, watchStateFilePath, writeOutput)
+    if (command === 'flight-told') return await settleToldFlightChanges(argumentsToParse, watchStateFilePath, readStandardInput)
     throw new WatchUsageError('Unknown command')
   } catch (error) {
     if (error instanceof WatchUsageError) {
