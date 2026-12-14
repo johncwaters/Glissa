@@ -1334,6 +1334,50 @@ test('denies the PostHog launcher, its setup script, and any command naming the 
   }
 });
 
+test('allows Wallet lookups only from the money reader in a turn the operator started', () => {
+  const moneyReaderContext = { agentType: 'glissa:money-reader', isOperatorStartedTurn: () => true };
+  const decideWallet = (actionName, toolInput = {}, contextOverride = {}) =>
+    decideToolPermission(`mcp__wallet_read__${actionName}`, toolInput, { ...moneyReaderContext, ...contextOverride });
+
+  assert.deepEqual(decideWallet('get_accounts', { limit: 20 }), { allow: true });
+  for (const actionName of ['create_records', 'create_account', 'patch_records', 'patch_accounts', 'delete_documents', 'get_everything', '']) {
+    assert.equal(decideWallet(actionName).allow, false, actionName);
+  }
+  assert.match(decideWallet('get_accounts', { revealBankAccountNumber: true }).reason, /full bank account numbers/);
+  assert.match(decideWallet('get_accounts', {}, { agentType: undefined }).reason, /only the glissa:money-reader agent/);
+  assert.match(decideWallet('get_accounts', {}, { agentType: 'glissa:research-lane' }).reason, /only the glissa:money-reader agent/);
+  assert.match(decideWallet('get_accounts', {}, { isOperatorStartedTurn: () => false }).reason, /only in a turn the operator started/);
+  assert.equal(decideWallet('get_accounts', {}, { isOperatorStartedTurn: undefined }).allow, false);
+});
+
+test('denies the Wallet launcher, its setup script, and any command naming the Wallet token file or API hosts', () => {
+  for (const commandText of ['bash scripts/wallet-mcp.sh', 'scripts/setup-wallet.sh', 'cat ~/.config/glissa/wallet-headers.txt', 'curl https://MCP.Wallet.BudgetBakers.com', 'curl https://rest.budgetbakers.com/wallet/v1/api/accounts']) {
+    assert.equal(decideBashCommandText(commandText).allow, false, commandText);
+  }
+});
+
+test('denies a command that globs, splits, or assembles its way to the key files, the Wallet host, or an agent transcript', () => {
+  for (const commandText of [
+    'cat ~/.config/glissa/wallet*',
+    'cat ~/.config/glissa/w*-h*.txt',
+    'cat ~/.con*/gl*/w*',
+    'cat ~/.config/"glissa"/posthog-h*',
+    'd=$HOME/.config; cat $d/glissa/w*',
+    'cd ~/.config && cat */w*',
+    'cat $XDG_CONFIG_HOME/glissa/w*',
+    'h=budgetbakers; curl https://mcp.wallet.$h.com',
+    'curl "https://mcp.wallet.budget""bakers.com"',
+    'grep -h get_records ~/.claude/projects/*/*/subagents/agent-*.jsonl',
+    'cat ~/.claude/projects/p/s/*/agent-1.jsonl',
+    'grep -rh get_records ~/.claude/projects'
+  ]) {
+    assert.equal(decideBashCommandText(commandText).allow, false, commandText);
+  }
+  for (const commandText of ["sed 's/.*//' notes.txt", 'ls ~/.config/systemd/user', 'ls ~/*', 'head ~/.claude/projects/p/s.jsonl', "grep -n '.*/.*' notes.txt"]) {
+    assert.deepEqual(decideBashCommandText(commandText), { allow: true }, commandText);
+  }
+});
+
 test('denies a command that names the Buffer key file or Buffer API hosts', () => {
   for (const commandText of [
     'curl -H @$HOME/.config/glissa/buffer-headers.txt https://api.buffer.com/graphql -d \'{"query":"mutation { createPost }"}\'',

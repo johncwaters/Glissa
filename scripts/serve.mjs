@@ -162,6 +162,7 @@ export function renderMcpServers(config, packageRoot) {
   mcpServers.browser = { command: join(packageRoot, 'scripts', 'browser-mcp.sh') }
   if (isModuleEnabled(config, 'content')) mcpServers.buffer = { command: join(packageRoot, 'scripts', 'buffer-mcp.sh') }
   if (isModuleEnabled(config, 'posthog')) mcpServers.posthog_read = { command: join(packageRoot, 'scripts', 'posthog-mcp.sh') }
+  if (isModuleEnabled(config, 'wallet')) mcpServers.wallet_read = { command: join(packageRoot, 'scripts', 'wallet-mcp.sh') }
   return mcpServers
 }
 

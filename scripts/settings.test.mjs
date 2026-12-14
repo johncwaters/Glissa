@@ -51,6 +51,11 @@ test('the PostHog read server launches through its key-file launcher only when t
   assert.equal(renderMcpServers({ accounts: [], modules: ['posthog'] }, '/package').posthog_read.command, '/package/scripts/posthog-mcp.sh');
 });
 
+test('the Wallet read server launches through its token-file launcher only when the wallet module is on', () => {
+  assert.equal(renderMcpServers({ accounts: [], modules: [] }, '/package').wallet_read, undefined);
+  assert.equal(renderMcpServers({ accounts: [], modules: ['wallet'] }, '/package').wallet_read.command, '/package/scripts/wallet-mcp.sh');
+});
+
 test('the live unit PATH reaches the npm globals the MCP launchers run', () => {
   const unitText = fs.readFileSync(fileURLToPath(new URL('../systemd/glissa.service', import.meta.url)), 'utf8');
 
@@ -115,7 +120,10 @@ test('the live session keeps the credential, force-push, and mail-send denies wi
     'Bash(scripts/buffer-mcp.sh:*)',
     'Bash(scripts/posthog-mcp.sh:*)',
     'Bash(scripts/setup-posthog.sh:*)',
+    'Bash(scripts/wallet-mcp.sh:*)',
+    'Bash(scripts/setup-wallet.sh:*)',
     'Read(~/.config/glissa/**)',
+    'Read(~/.claude/projects/**/subagents/**)',
   ]) {
     assert.ok(projectDenyRules.includes(requiredDenyRule), requiredDenyRule);
     assert.ok(glissaDenyRules.includes(requiredDenyRule), requiredDenyRule);

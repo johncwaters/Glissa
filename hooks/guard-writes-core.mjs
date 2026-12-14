@@ -338,13 +338,33 @@ const wrapperCommandBasenames = new Set([
   'unbuffer',
   'setarch'
 ]);
-const guardedScriptBasenames = ['gog-mcp.sh', 'setup-mail-watch.sh', 'buffer-mcp.sh', 'posthog-mcp.sh', 'setup-posthog.sh'];
+const guardedScriptBasenames = ['gog-mcp.sh', 'setup-mail-watch.sh', 'buffer-mcp.sh', 'posthog-mcp.sh', 'setup-posthog.sh', 'wallet-mcp.sh', 'setup-wallet.sh'];
 const guardedScriptDenyReasonByBasename = {
   'buffer-mcp.sh': 'bridges the Buffer key, which can publish, and never runs from a session',
   'posthog-mcp.sh': 'bridges the PostHog key and never runs from a session',
-  'setup-posthog.sh': 'installs the PostHog key and runs only in the operator\'s terminal'
+  'setup-posthog.sh': 'installs the PostHog key and runs only in the operator\'s terminal',
+  'wallet-mcp.sh': 'bridges the Wallet token and never runs from a session',
+  'setup-wallet.sh': 'installs the Wallet token and runs only in the operator\'s terminal'
 };
 const posthogKeyMarkers = ['posthog-headers', 'mcp.posthog.com', 'us.posthog.com', 'eu.posthog.com', 'app.posthog.com', 'us.i.posthog.com', 'eu.i.posthog.com'];
+const walletTokenMarkers = ['wallet-headers', 'budgetbakers'];
+const configurationDirectoryVariableNames = ['xdg_config_home', 'glissa_config_dir'];
+const shellQuotingCharactersPattern = /['"\\]/g;
+const shellWordBoundaryPattern = /[\s;|&()<>=@`]+/;
+const pathLikeWordPattern = /^[~/.$]/;
+const subagentTranscriptDepthUnderProjects = 3;
+const walletReaderAgentType = 'glissa:money-reader';
+const walletFullAccountNumberField = 'revealBankAccountNumber';
+const walletReadTools = new Set([
+  'get_client_profile',
+  'get_accounts',
+  'get_records',
+  'get_records_aggregation',
+  'get_budgets',
+  'get_categories',
+  'get_labels',
+  'get_entity'
+]);
 const posthogLookupVerbs = new Set(['help', 'tools', 'search', 'info', 'schema', 'learn']);
 const posthogReadToolPatterns = [/-list$/, /-get$/, /-get-all$/, /-retrieve$/, /^query-/, /^execute-sql$/, /^read-data-schema$/, /^docs-search$/];
 const posthogAllowedCallFlags = new Set(['--json']);
@@ -2339,6 +2359,59 @@ function decideCommandAvoidsBufferKey(toolName, commandText) {
   );
 }
 
+function expandAssignedVariablesOutsideQuoting(commandText) {
+  const unquotedCommandText = commandText.replace(shellQuotingCharactersPattern, '');
+  const variableValuesByName = readAssignedVariableValues(unquotedCommandText.split(/[\s;|&()]+/), new Map());
+  return expandShellVariables(unquotedCommandText, variableValuesByName);
+}
+
+function reachesConfigurationDirectory(pathComponents) {
+  if (pathComponents.at(-1) === '.config') return true;
+  return pathComponents.some((pathComponent, componentIndex) =>
+    pathComponent.startsWith('.')
+    && componentIndex + 1 < pathComponents.length
+    && doesPathComponentMatch(pathComponent, '.config')
+    && doesPathComponentMatch(pathComponents[componentIndex + 1], 'glissa')
+  );
+}
+
+function reachesSubagentTranscript(pathComponents) {
+  const projectsIndex = pathComponents.findIndex((pathComponent, componentIndex) =>
+    componentIndex > 0
+    && doesPathComponentMatch(pathComponent, 'projects')
+    && doesPathComponentMatch(pathComponents[componentIndex - 1], '.claude')
+  );
+  if (projectsIndex === -1) return false;
+  const subagentsComponent = pathComponents[projectsIndex + subagentTranscriptDepthUnderProjects];
+  if (subagentsComponent === undefined) return !pathComponents.at(-1).endsWith('.jsonl');
+  return doesPathComponentMatch(subagentsComponent, 'subagents');
+}
+
+function decideCommandAvoidsPrivateDirectories(toolName, commandText) {
+  const expandedCommandText = expandAssignedVariablesOutsideQuoting(commandText).toLowerCase();
+  const pathComponentsOfEachWord = expandedCommandText
+    .split(shellWordBoundaryPattern)
+    .filter((shellWord) => pathLikeWordPattern.test(shellWord))
+    .map((shellWord) => splitAbsolutePathComponents(path.posix.normalize(shellWord)));
+  const namesConfigurationVariable = configurationDirectoryVariableNames.some((variableName) => expandedCommandText.includes(variableName));
+  if (namesConfigurationVariable || pathComponentsOfEachWord.some(reachesConfigurationDirectory)) {
+    return denyWithReason(`Write policy denies ${toolName}: the command reaches the Glissa configuration directory, which holds the account keys.`);
+  }
+  if (pathComponentsOfEachWord.some(reachesSubagentTranscript)) {
+    return denyWithReason(`Write policy denies ${toolName}: the command reaches agent transcripts, which hold the Wallet rows the money reader read.`);
+  }
+  return { allow: true };
+}
+
+function decideCommandAvoidsWalletToken(toolName, commandText) {
+  const lowercaseCommandText = expandAssignedVariablesOutsideQuoting(commandText).toLowerCase();
+  const walletTokenMarker = walletTokenMarkers.find((marker) => lowercaseCommandText.includes(marker));
+  if (walletTokenMarker === undefined) return { allow: true };
+  return denyWithReason(
+    `Write policy denies ${toolName}: the command names ${walletTokenMarker}, and only the guarded Wallet MCP read tools use the Wallet token.`
+  );
+}
+
 function decideCommandAvoidsPosthogKey(toolName, commandText) {
   const lowercaseCommandText = commandText.toLowerCase();
   const posthogKeyMarker = posthogKeyMarkers.find((marker) => lowercaseCommandText.includes(marker));
@@ -3174,6 +3247,10 @@ function decideBashCommand(toolName, toolInput, context) {
   if (!bufferKeyDecision.allow) return bufferKeyDecision;
   const posthogKeyDecision = decideCommandAvoidsPosthogKey(toolName, commandText);
   if (!posthogKeyDecision.allow) return posthogKeyDecision;
+  const walletTokenDecision = decideCommandAvoidsWalletToken(toolName, commandText);
+  if (!walletTokenDecision.allow) return walletTokenDecision;
+  const privateDirectoryDecision = decideCommandAvoidsPrivateDirectories(toolName, commandText);
+  if (!privateDirectoryDecision.allow) return privateDirectoryDecision;
   const commandNamesGog = doesCommandNameGog(commandText);
   const commandNameDecision = decideCommandNameIsNotExpanded(toolName, commandText, shellWordEntries, commandNamesGog);
   if (!commandNameDecision.allow) return commandNameDecision;
@@ -3328,6 +3405,21 @@ function decidePosthogReadTool(actionName, toolName, toolInput) {
   return decidePosthogReadCommand(toolName, asFieldMap(toolInput).command);
 }
 
+function decideWalletReadTool(actionName, toolName, toolInput, context) {
+  if (!walletReadTools.has(actionName)) return deny(toolName);
+  if (context.agentType !== walletReaderAgentType) {
+    return denyWithReason(`Write policy denies ${toolName}: only the ${walletReaderAgentType} agent reads Wallet; ask it the money question.`);
+  }
+  if (walletFullAccountNumberField in asFieldMap(toolInput)) {
+    return denyWithReason(`Write policy denies ${toolName}: full bank account numbers are never read.`);
+  }
+  return decideOperatorStartedTurn(
+    context,
+    `Write policy denies ${toolName}: the guard cannot tell who started this turn.`,
+    `Write policy denies ${toolName}: Wallet is read only in a turn the operator started.`
+  );
+}
+
 const decidersByConnector = {
   claude_ai_Gmail: decideGmail,
   claude_ai_Google_Calendar: decideCalendar,
@@ -3337,6 +3429,7 @@ const decidersByConnector = {
   claude_ai_Uber: (actionName, toolName) => decideAllowedTool(uberAllowedTools, actionName, toolName),
   buffer: decideBufferTool,
   posthog_read: decidePosthogReadTool,
+  wallet_read: decideWalletReadTool,
   plugin_telegram_telegram: decideTelegramChannel,
   browser: decideBrowser
 };

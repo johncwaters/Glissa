@@ -374,6 +374,7 @@ async function run() {
   const navigationHostAddresses = await resolveNavigationHostAddresses(payload.tool_name, payload.tool_input, browseHosts);
   const decision = decideToolPermission(payload.tool_name, payload.tool_input, {
     transcriptPath: payload.transcript_path,
+    agentType: payload.agent_type,
     browseHosts,
     navigationHostAddresses,
     allowedCalendarIds: readAllowedCalendarIds(process.env),

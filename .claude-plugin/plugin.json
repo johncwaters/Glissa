@@ -4,6 +4,7 @@
   "skills": "./.claude/skills",
   "agents": [
     "./.claude/agents/inbound-triage.md",
+    "./.claude/agents/money-reader.md",
     "./.claude/agents/research-lane.md"
   ]
 }

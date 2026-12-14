@@ -64,7 +64,10 @@
       "Bash(scripts/buffer-mcp.sh:*)",
       "Bash(scripts/posthog-mcp.sh:*)",
       "Bash(scripts/setup-posthog.sh:*)",
-      "Read(~/.config/glissa/**)"
+      "Bash(scripts/wallet-mcp.sh:*)",
+      "Bash(scripts/setup-wallet.sh:*)",
+      "Read(~/.config/glissa/**)",
+      "Read(~/.claude/projects/**/subagents/**)"
     ]
   },
   "effortLevel": "high",
