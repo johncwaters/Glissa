@@ -437,13 +437,13 @@ test('empty today, week, and due-metrics return nothing-to-do', async () => {
 test('set updates every allowed scalar and metric path and normalizes publication time', async () => {
   await withTemporaryLedger(async (contentFilePath) => {
     await initializeLedger(contentFilePath)
-    await collectContentCommandOutput(contentFilePath, ['set', 'L01', 'status=queued', 'assetReady=yes', 'factsVerified=false', 'url=https://example.com/post?a=b', 'bufferPostId=buffer-1', 'publishedAt=2026-10-13T09:15:00-06:00', 'metrics.amplified=yes'])
+    await collectContentCommandOutput(contentFilePath, ['set', 'L01', 'status=published', 'assetReady=yes', 'factsVerified=false', 'url=https://example.com/post?a=b', 'bufferPostId=buffer-1', 'publishedAt=2026-10-13T09:15:00-06:00', 'metrics.amplified=yes'])
     const metricNames = ['impressions', 'membersReached', 'reactions', 'comments', 'reposts', 'saves', 'sends', 'profileViews', 'follows', 'linkClicks', 'usefulConversations']
     for (const [windowName, readingTime] of [['72h', '2026-10-16T16:00Z'], ['7d', '2026-10-21T00:00Z']]) {
       await collectContentCommandOutput(contentFilePath, ['set', 'L01', ...metricNames.map((name, index) => `metrics.${windowName}.${name}=${index}`)], '', new Date(readingTime))
     }
     const post = await readPost(contentFilePath)
-    assert.equal(post.status, 'queued')
+    assert.equal(post.status, 'published')
     assert.equal(post.assetReady, 'yes')
     assert.equal(post.factsVerified, false)
     assert.equal(post.url, 'https://example.com/post?a=b')
@@ -464,6 +464,9 @@ test('set rejects all invalid assignments before any write', async () => {
     for (const assignment of badAssignments) {
       await assert.rejects(collectContentCommandOutput(contentFilePath, ['set', 'L01', 'status=published', assignment]), /Invalid setting/)
       assert.equal(await readFile(contentFilePath, 'utf8'), originalContents)
+    }
+    for (const unpublishedSettings of [['publishedAt=2026-10-13T21:30Z'], ['status=queued', 'publishedAt=2026-10-13T21:30Z']]) {
+      await assert.rejects(collectContentCommandOutput(contentFilePath, ['set', 'L01', ...unpublishedSettings]), /publishedAt belongs to a published post/)
     }
     await assert.rejects(collectContentCommandOutput(contentFilePath, ['set', 'L99', 'status=queued']), /Unknown post id: L99/)
     assert.equal(await readFile(contentFilePath, 'utf8'), originalContents)

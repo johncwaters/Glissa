@@ -290,10 +290,14 @@ test('hunt input requires a cadence of at least six hours and keeps non-hunt tas
   })
 })
 
-test('a hunt added with a past due time appears in the due set', async () => {
+test('a hunt added with a past due time stays in the due set when mark refuses it', async () => {
   await withTemporaryLedger(async (taskFilePath) => {
     const addResult = await addTaskFromStandardInput(taskFilePath, { title: 'Find paper', kind: 'hunt', every: '+1d', due: '2025-01-01T00:00:00Z' })
     const taskId = readTaskIdFromAddOutput(addResult.stdout)
+    assert.deepEqual((await getDueTasks(taskFilePath)).map((task) => task.id), [taskId])
+    const markResult = await runTaskCliProcess(taskFilePath, 'mark', taskId)
+    assert.equal(markResult.exitCode, 1)
+    assert.match(markResult.stderr, /a hunt is rescheduled with recheck/)
     assert.deepEqual((await getDueTasks(taskFilePath)).map((task) => task.id), [taskId])
   })
 })
@@ -302,8 +306,6 @@ test('recheck appends reported URLs once and schedules the next check silently',
   await withTemporaryLedger(async (taskFilePath) => {
     const addResult = await addTaskFromStandardInput(taskFilePath, { title: 'Find paper', kind: 'hunt', every: '+6h' })
     const taskId = readTaskIdFromAddOutput(addResult.stdout)
-    await runTaskCliProcess(taskFilePath, 'mark', taskId)
-    assert.notEqual((await readTasks(taskFilePath))[0].notifiedAt, null)
     const firstCheckStartedAt = Date.now()
     const firstResult = await runTaskCliProcessWithStandardInput(taskFilePath, JSON.stringify({ id: taskId, reported: ['https://example.com/a', 'https://example.com/a', 'https://example.com/b'] }), 'recheck', '--stdin')
     assert.equal(firstResult.exitCode, 0)
@@ -325,7 +327,6 @@ test('recheck with nothing reported re-arms the hunt and leaves seen unchanged',
   await withTemporaryLedger(async (taskFilePath) => {
     const addResult = await addTaskFromStandardInput(taskFilePath, { title: 'Find paper', kind: 'hunt', every: '+1d' })
     const taskId = readTaskIdFromAddOutput(addResult.stdout)
-    await runTaskCliProcess(taskFilePath, 'mark', taskId)
     const checkStartedAt = Date.now()
     const recheckResult = await runTaskCliProcessWithStandardInput(taskFilePath, JSON.stringify({ id: taskId, reported: [] }), 'recheck', '--stdin')
     assert.equal(recheckResult.exitCode, 0)

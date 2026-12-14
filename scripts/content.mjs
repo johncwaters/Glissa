@@ -449,10 +449,11 @@ async function setPost(argumentsToParse, contentFilePath, now, readStandardInput
     }
     assertReadingsFitWindows(post, settings, now)
     const leavesPublished = settings.some(({ path, value }) => path === 'status' && value !== 'published')
-    if (leavesPublished && post.status === 'published') Object.assign(post, { publishedAt: null, url: null, metrics: {} })
+    if (leavesPublished && (post.status === 'published' || post.publishedAt)) Object.assign(post, { publishedAt: null, url: null, metrics: {} })
     settings.forEach((setting) => applySetting(post, setting))
     if (isRewrite) post.rewrittenAt = now.toISOString()
     if (settings.some(({ path, value }) => path === 'status' && value === 'published') && !post.publishedAt) post.publishedAt = now.toISOString()
+    if (post.status !== 'published' && settings.some(({ path }) => path === 'publishedAt')) throw new Error(`publishedAt belongs to a published post: set status=published with it, ${post.id} is ${post.status}`)
     await writeJsonFileAtomically(contentFilePath, ledger)
   })
 }

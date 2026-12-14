@@ -245,10 +245,11 @@ async function completeTasksFromStandardInput(argumentsToParse, taskFilePath, wr
   return withJsonFileLock(taskFilePath, () => completeTasksInLedger(doneTaskInput.ids, taskFilePath, doneTaskInput.resolution))
 }
 
-function findMarkableTask(tasks, taskId) {
+function findStampableTask(tasks, taskId, commandName) {
   const task = tasks.find((candidateTask) => candidateTask.id === taskId)
   if (!task) return { skipReason: 'unknown' }
   if (task.status !== 'open') return { skipReason: 'already done' }
+  if (commandName === 'mark' && task.kind === 'hunt') return { skipReason: 'a hunt is rescheduled with recheck' }
   return { task }
 }
 
@@ -262,7 +263,7 @@ async function stampTasksInLedger(commandName, stampFieldName, argumentsToParse,
   const stampedAt = new Date().toISOString()
   let markedTaskCount = 0
   argumentsToParse.forEach((taskId) => {
-    const { task, skipReason } = findMarkableTask(ledger.tasks, taskId)
+    const { task, skipReason } = findStampableTask(ledger.tasks, taskId, commandName)
     if (skipReason) {
       writeError(`${commandName}: skipped ${taskId} (${skipReason})`)
       return
