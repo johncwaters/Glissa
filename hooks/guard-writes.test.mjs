@@ -1987,12 +1987,8 @@ test('denies a gog calendar write carrying a flag that reaches other people', ()
     'scripts/gog-calendar.sh calendar update primary event-1 --regenerate-meet=true --send-updates none',
     'scripts/gog-calendar.sh calendar update primary event-1 --regenerate-zoom --send-updates none',
     'scripts/gog-calendar.sh calendar update primary event-1 --regenerate-zoom=true --send-updates none',
-    'scripts/gog-calendar.sh calendar create primary --ooo-auto-decline all --send-updates none',
-    'scripts/gog-calendar.sh calendar create primary --ooo-auto-decline=all --send-updates none',
     'scripts/gog-calendar.sh calendar create primary --ooo-decline-message Away --send-updates none',
     'scripts/gog-calendar.sh calendar create primary --ooo-decline-message=Away --send-updates none',
-    'scripts/gog-calendar.sh calendar create primary --focus-auto-decline all --send-updates none',
-    'scripts/gog-calendar.sh calendar create primary --focus-auto-decline=all --send-updates none',
     'scripts/gog-calendar.sh calendar create primary --focus-decline-message Heads-down --send-updates none',
     'scripts/gog-calendar.sh calendar create primary --focus-decline-message=Heads-down --send-updates none'
   ];
@@ -2012,13 +2008,44 @@ test('denies the gog flags that strip a meeting link and that print stored passw
   assert.match(printedPasswords.reason, /--include-passwords is not one the guard reads/);
 });
 
-test('denies a gog calendar write creating anything but an ordinary event', () => {
-  const outOfOffice = decideBashCommandText('scripts/gog-calendar.sh calendar create primary --event-type outOfOffice --send-updates none');
-  assert.equal(outOfOffice.allow, false);
-  assert.match(outOfOffice.reason, /--event-type outOfOffice/);
-  assert.equal(decideBashCommandText('scripts/gog-calendar.sh calendar create primary --event-type=focusTime --send-updates none').allow, false);
-  assert.equal(decideBashCommandText('scripts/gog-calendar.sh calendar update primary event-1 --event-type=workingLocation --send-updates none').allow, false);
-  assert.deepEqual(decideBashCommandText('scripts/gog-calendar.sh calendar create primary --event-type default --send-updates none'), { allow: true });
+test('creates a status event only when the operator started the turn and nothing declines a meeting', () => {
+  const createCommand = 'scripts/gog-calendar.sh calendar create primary --send-updates none';
+  const updateCommand = 'scripts/gog-calendar.sh calendar update primary event-1 --send-updates none';
+  const outOfOffice = '--event-type out-of-office --ooo-auto-decline none';
+  const focusTime = '--event-type focus-time --focus-auto-decline none';
+  const workingLocation = '--event-type working-location --working-location-type home --visibility public';
+  const decideInTurn = (commandText, operatorStartedTurn = true) =>
+    decideBashCommandText(commandText, { operatorStartedTurn });
+  [outOfOffice, focusTime, workingLocation].forEach((statusFlags) => {
+    assert.deepEqual(decideInTurn(`${createCommand} ${statusFlags}`), { allow: true }, statusFlags);
+    assert.match(decideInTurn(`${createCommand} ${statusFlags}`, false).reason, /only a turn the operator started/);
+    assert.match(decideToolPermission('Bash', { command: `${createCommand} ${statusFlags}` }, {}).reason, /cannot tell who started this turn/);
+    assert.match(decideInTurn(`${updateCommand} ${statusFlags}`).reason, /never changes the type/);
+  });
+  [
+    '--event-type out-of-office',
+    `${outOfOffice} --ooo-auto-decline all`,
+    '--event-type out-of-office --ooo-auto-decline=new',
+    '--event-type focus-time --focus-chat-status available',
+    '--event-type focus-time --focus-auto-decline all'
+  ].forEach((decliningFlags) => {
+    assert.match(decideInTurn(`${createCommand} ${decliningFlags}`).reason, /-auto-decline none must be written out once/, decliningFlags);
+  });
+  ['--focus-chat-status available', '--ooo-auto-decline all', '--focus-auto-decline=all', '--working-location-type home'].forEach((impliedTypeFlags) => {
+    assert.match(decideInTurn(`${createCommand} ${impliedTypeFlags}`).reason, /must name its type/, impliedTypeFlags);
+    assert.match(decideInTurn(`${updateCommand} ${impliedTypeFlags}`).reason, /must name its type/, impliedTypeFlags);
+  });
+  ['--event-type birthday', '--event-type default --event-type focus-time --focus-auto-decline none'].forEach((unlistedType) => {
+    assert.match(decideInTurn(`${createCommand} ${unlistedType}`).reason, /must be exactly one of/, unlistedType);
+  });
+  ['', '--visibility private', '--visibility public --visibility private'].forEach((visibilityFlags) => {
+    assert.match(decideInTurn(`${createCommand} --event-type working-location --working-location-type home ${visibilityFlags}`).reason, /--visibility public must be written out once/, visibilityFlags);
+  });
+  ['--description Clinic', '--location Clinic'].forEach((exposedFlags) => {
+    assert.match(decideInTurn(`${createCommand} ${workingLocation} ${exposedFlags}`).reason, /event is public, so it carries no/, exposedFlags);
+  });
+  assert.match(decideInTurn(`${createCommand} ${outOfOffice} --visibility public`).reason, /exposes the hold/);
+  assert.deepEqual(decideInTurn(`${createCommand} --event-type default`, false), { allow: true });
 });
 
 test('denies a gog calendar write that names the wrong number of targets', () => {

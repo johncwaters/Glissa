@@ -436,12 +436,14 @@ const gogValuedFlagNames = new Set([
   'event-type',
   'event-types',
   'fields',
+  'focus-auto-decline',
   'focus-chat-status',
   'from',
   'home',
   'location',
   'location-search',
   'max',
+  'ooo-auto-decline',
   'order',
   'original-start',
   'page',
@@ -498,6 +500,15 @@ const gogSilentSendUpdatesValue = 'none';
 const gogEveryGuestSendUpdatesValue = 'all';
 const gogEventTypeFlagName = 'event-type';
 const gogOrdinaryEventTypeValue = 'default';
+const gogWorkingLocationEventType = 'working-location';
+const gogAutoDeclineFlagNameByStatusEventType = new Map([
+  ['out-of-office', 'ooo-auto-decline'],
+  ['focus-time', 'focus-auto-decline'],
+  [gogWorkingLocationEventType, null]
+]);
+const gogFlagNamesForbiddenOnAPublicEvent = ['description', 'location', 'attendees'];
+const gogStatusEventFlagPattern = /^(?:ooo|focus|working)-/;
+const gogAutoDeclineOffValue = 'none';
 const gogVisibilityFlagName = 'visibility';
 const gogEventTextFlagNames = ['summary', 'description', 'location'];
 const gogScopeFlagName = 'scope';
@@ -2016,6 +2027,63 @@ function decideGogAttendeeChange(toolName, calendarActionName, flagValuesByName,
   }, context);
 }
 
+function decideGogOrdinaryEventType(toolName, flagValuesByName) {
+  const statusEventFlagName = [...flagValuesByName.keys()].find((flagName) => gogStatusEventFlagPattern.test(flagName));
+  if (statusEventFlagName === undefined) return { allow: true };
+  return denyWithReason(
+    `Write policy denies ${toolName}: --${statusEventFlagName} turns an event into a status event that can decline meetings, so the create must name its type with --${gogEventTypeFlagName}.`
+  );
+}
+
+function isGogWorkingLocationWrite(flagValuesByName) {
+  return readGogFlagValues(flagValuesByName, gogEventTypeFlagName).includes(gogWorkingLocationEventType);
+}
+
+function decideGogWorkingLocation(toolName, flagValuesByName) {
+  const visibilityValues = readGogFlagValues(flagValuesByName, gogVisibilityFlagName);
+  if (visibilityValues.length !== 1 || visibilityValues[0] !== forbiddenEventVisibility) {
+    return denyWithReason(
+      `Write policy denies ${toolName}: --${gogVisibilityFlagName} ${forbiddenEventVisibility} must be written out once, because Google makes every ${gogWorkingLocationEventType} event public.`
+    );
+  }
+  const exposedFlagName = gogFlagNamesForbiddenOnAPublicEvent.find((flagName) => flagValuesByName.has(flagName));
+  if (exposedFlagName === undefined) return { allow: true };
+  return denyWithReason(
+    `Write policy denies ${toolName}: a ${gogWorkingLocationEventType} event is public, so it carries no --${exposedFlagName}.`
+  );
+}
+
+function decideGogEventType(toolName, calendarActionName, flagValuesByName, context) {
+  const eventTypes = readGogFlagValues(flagValuesByName, gogEventTypeFlagName).map(String);
+  if (eventTypes.every((eventType) => eventType.toLowerCase() === gogOrdinaryEventTypeValue)) {
+    return decideGogOrdinaryEventType(toolName, flagValuesByName);
+  }
+  const [eventType] = eventTypes;
+  if (eventTypes.length !== 1 || !gogAutoDeclineFlagNameByStatusEventType.has(eventType)) {
+    return denyWithReason(
+      `Write policy denies ${toolName}: --${gogEventTypeFlagName} ${eventTypes.join(', ')} must be exactly one of ${[gogOrdinaryEventTypeValue, ...gogAutoDeclineFlagNameByStatusEventType.keys()].join(', ')}.`
+    );
+  }
+  if (calendarActionName !== gogCalendarCreateAction) {
+    return denyWithReason(
+      `Write policy denies ${toolName}: --${gogEventTypeFlagName} ${eventType} belongs on calendar ${gogCalendarCreateAction} only, because Google never changes the type of an existing event.`
+    );
+  }
+  const operatorTurnDecision = decideOperatorStartedTurn(
+    context,
+    `Write policy denies ${toolName}: --${gogEventTypeFlagName} ${eventType} shows the operator's status to coworkers and the guard cannot tell who started this turn.`,
+    `Write policy denies ${toolName}: --${gogEventTypeFlagName} ${eventType} shows the operator's status to coworkers, and only a turn the operator started sets it.`
+  );
+  if (!operatorTurnDecision.allow) return operatorTurnDecision;
+  const autoDeclineFlagName = gogAutoDeclineFlagNameByStatusEventType.get(eventType);
+  if (autoDeclineFlagName === null) return decideGogWorkingLocation(toolName, flagValuesByName);
+  const autoDeclineValues = readGogFlagValues(flagValuesByName, autoDeclineFlagName);
+  if (autoDeclineValues.length === 1 && autoDeclineValues[0] === gogAutoDeclineOffValue) return { allow: true };
+  return denyWithReason(
+    `Write policy denies ${toolName}: --${autoDeclineFlagName} ${gogAutoDeclineOffValue} must be written out once, because ${eventType} otherwise declines every conflicting meeting under the operator's name.`
+  );
+}
+
 function decideGogCalendarEventWrite(toolName, calendarActionName, targetWords, flagValuesByName, context) {
   const targetDecision = decideCalendarIdAllowed(toolName, targetWords[0], readAllowedCalendarIds(context));
   if (!targetDecision.allow) return targetDecision;
@@ -2048,14 +2116,8 @@ function decideGogCalendarEventWrite(toolName, calendarActionName, targetWords, 
       `Write policy denies ${toolName}: --${guestPermissionFlagName} hands the guests already on the event more than read access.`
     );
   }
-  const foreignEventType = readGogFlagValues(flagValuesByName, gogEventTypeFlagName).find(
-    (eventTypeValue) => String(eventTypeValue).toLowerCase() !== gogOrdinaryEventTypeValue
-  );
-  if (foreignEventType !== undefined) {
-    return denyWithReason(
-      `Write policy denies ${toolName}: --${gogEventTypeFlagName} ${foreignEventType} is not the ordinary hold the write policy allows, and Google answers invitations for some of them.`
-    );
-  }
+  const eventTypeDecision = decideGogEventType(toolName, calendarActionName, flagValuesByName, context);
+  if (!eventTypeDecision.allow) return eventTypeDecision;
   const sendUpdatesDecision = decideGogSendUpdates(toolName, flagValuesByName, decideGogInviteMail);
   if (!sendUpdatesDecision.allow) return sendUpdatesDecision;
   const holdRetitleDecision = decideHoldRetitle(toolName, calendarActionName, targetWords, flagValuesByName, context);
@@ -2063,7 +2125,7 @@ function decideGogCalendarEventWrite(toolName, calendarActionName, targetWords, 
   const publicVisibility = readGogFlagValues(flagValuesByName, gogVisibilityFlagName).find(
     (visibilityValue) => String(visibilityValue).toLowerCase() === forbiddenEventVisibility
   );
-  if (publicVisibility !== undefined) {
+  if (publicVisibility !== undefined && !isGogWorkingLocationWrite(flagValuesByName)) {
     return denyWithReason(`Write policy denies ${toolName}: visibility ${forbiddenEventVisibility} exposes the hold.`);
   }
   const oversizedFlagName = gogEventTextFlagNames.find((flagName) =>

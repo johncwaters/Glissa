@@ -19,7 +19,7 @@ The Google Calendar connector only locates events, reaching only the calendars o
 - When Google refuses a guest on an event whose `eventType` is `fromGmail`, propose in that same reply to add the guest to a normal event rebuilt from it and delete the original.
 - With guests, set all three `--guests-can-...=false` flags below; use comma-separated addresses without attendee modifiers; never use replace-list `--attendees` on update.
 - Delete only when the operator's newest message asks in their own words or is a yes to that proposal; delete a series only when their own words name the series.
-- Keep ordinary event type `default`, visibility non-public, and summary, description, and location at most 500 characters each; omit attachments, conference links, and account/auth overrides.
+- Use the status types below only when the operator asks for one; every other event stays type `default`. Keep visibility non-public except on a working location, and summary, description, and location at most 500 characters each; omit attachments, conference links, and account/auth overrides.
 
 Ids and addresses below are placeholders; replace them, the account, titles, and times with the resolved values.
 
@@ -36,6 +36,28 @@ scripts/gog-calendar.sh --account <alias> calendar event primary event-1 --json
 Create a hold:
 ```bash
 scripts/gog-calendar.sh --account <alias> calendar create primary --summary 'Hold: flight' --from 2027-03-02T08:00:00+01:00 --to 2027-03-02T10:00:00+01:00 --send-updates none
+```
+
+Create a status event on `primary` only, because Google refuses them on other calendars. Google also refuses status events on some accounts; when it does, say so and offer an ordinary event instead. Declining meetings stays off, because each decline mails its organizer under the operator's name, so say in the reply that conflicting meetings were left alone. To change a status event's type, create the new one and delete the old one under the delete rule.
+
+Out of office, which cannot be all-day, so a full day runs midnight to midnight:
+```bash
+scripts/gog-calendar.sh --account <alias> calendar create primary --event-type out-of-office --ooo-auto-decline none --summary 'Out of office' --from 2027-03-02T00:00:00+01:00 --to 2027-03-03T00:00:00+01:00 --send-updates none
+```
+
+Focus time, also never all-day:
+```bash
+scripts/gog-calendar.sh --account <alias> calendar create primary --event-type focus-time --focus-auto-decline none --summary 'Focus time' --from 2027-03-02T09:00:00+01:00 --to 2027-03-02T11:00:00+01:00 --send-updates none
+```
+
+Working location, one command per day with `--to` the next date; the type is `home`, `office` with `--working-office-label`, or `custom` with `--working-custom-label`. Google makes it public, so the title and label say only what the operator asked to show, with no description, location, or guests:
+```bash
+scripts/gog-calendar.sh --account <alias> calendar create primary --event-type working-location --working-location-type home --visibility public --summary 'Home' --from 2027-03-02 --to 2027-03-03 --all-day --send-updates none
+```
+
+A birthday is an ordinary yearly all-day event:
+```bash
+scripts/gog-calendar.sh --account <alias> calendar create primary --summary 'Dana birthday' --from 2027-03-02 --to 2027-03-03 --all-day --rrule 'RRULE:FREQ=YEARLY' --send-updates none
 ```
 
 Update time or title; omit fields the operator did not ask to change:
