@@ -192,8 +192,8 @@ test('a first-start marker writes one hello carrying the paired chat id and remo
         if (error.code === 'ENOENT') return null
         throw error
       })
-      return Boolean(serveState?.lastReplyAt.hello)
-    }, 'hello reply')
+      return Boolean(serveState?.lastDispatchAt.hello)
+    }, 'hello done')
     await fixture.stopServe(supervisor)
     const restarted = fixture.startServe()
     await waitForCondition(async () => (await fixture.readLoggedEvents()).filter(({ event }) => event === 'poller_ready').length === 2, 'restart readiness')
@@ -328,7 +328,7 @@ test('child stdout marker text never reaches the supervisor log', async () => {
     await sendDispatchToken(fixture.socketPath, 'changelog')
     await waitForCondition(async () => {
       try {
-        return Boolean((await fixture.readState()).lastReplyAt?.changelog)
+        return Boolean((await fixture.readState()).lastDispatchAt?.changelog)
       } catch {
         return false
       }
@@ -338,7 +338,7 @@ test('child stdout marker text never reaches the supervisor log', async () => {
   })
 })
 
-test('serve state records the Telegram reply under the dispatched mode alone', async () => {
+test('serve state records the dispatch under its mode alone', async () => {
   await withServeFixture(async (fixture) => {
     const supervisor = fixture.startServe({ GLISSA_TEST_EMIT_REPLY: '1' })
     await fixture.waitForLogEvent(({ event }) => event === 'poller_ready', 'poller readiness')
@@ -346,15 +346,14 @@ test('serve state records the Telegram reply under the dispatched mode alone', a
     await waitForCondition(async () => {
       try {
         const serveState = await fixture.readState()
-        return Boolean(serveState.lastDispatchAt?.surface && serveState.lastReplyAt?.surface)
+        return Boolean(serveState.lastDispatchAt?.surface)
       } catch {
         return false
       }
     }, 'persisted serve state')
     const serveState = await fixture.readState()
     assert.match(serveState.lastDispatchAt.surface, /^\d{4}-\d{2}-\d{2}T/)
-    assert.match(serveState.lastReplyAt.surface, /^\d{4}-\d{2}-\d{2}T/)
-    assert.deepEqual(Object.keys(serveState.lastReplyAt), ['surface'])
+    assert.deepEqual(Object.keys(serveState.lastDispatchAt), ['surface'])
     await fixture.stopServe(supervisor)
   })
 })
@@ -364,8 +363,8 @@ test('a Telegram turn with no dispatch outstanding stamps no mode', async () => 
     const supervisor = fixture.startServe({ GLISSA_TEST_EMIT_CHANNEL_TURN: 'startup', GLISSA_TEST_EMIT_REPLY: '1' })
     await fixture.waitForLogEvent(({ event }) => event === 'poller_ready', 'poller readiness')
     assert.equal(await sendDispatchToken(fixture.socketPath, 'tasks'), 'accepted')
-    await waitForCondition(async () => Boolean((await fixture.readState().catch(() => ({}))).lastReplyAt?.tasks), 'tasks reply state')
-    assert.deepEqual(Object.keys((await fixture.readState()).lastReplyAt), ['tasks'])
+    await waitForCondition(async () => Boolean((await fixture.readState().catch(() => ({}))).lastDispatchAt?.tasks), 'tasks dispatch state')
+    assert.deepEqual(Object.keys((await fixture.readState()).lastDispatchAt), ['tasks'])
     await fixture.stopServe(supervisor)
   })
 })
@@ -375,32 +374,38 @@ test('a user echo whose text is not the prompt still attributes the mode whose u
     const supervisor = fixture.startServe({ GLISSA_TEST_REPLAY_USER: 'expanded', GLISSA_TEST_EMIT_REPLY: '1' })
     await fixture.waitForLogEvent(({ event }) => event === 'poller_ready', 'poller readiness')
     assert.equal(await sendDispatchToken(fixture.socketPath, 'changelog'), 'accepted')
-    await waitForCondition(async () => Boolean((await fixture.readState().catch(() => ({}))).lastReplyAt?.changelog), 'changelog reply state')
-    assert.deepEqual(Object.keys((await fixture.readState()).lastReplyAt), ['changelog'])
+    await waitForCondition(async () => Boolean((await fixture.readState().catch(() => ({}))).lastDispatchAt?.changelog), 'changelog dispatch state')
+    assert.deepEqual(Object.keys((await fixture.readState()).lastDispatchAt), ['changelog'])
     await fixture.stopServe(supervisor)
   })
 })
 
-test('a tool_result user event starts no turn and stamps no reply', async () => {
+test('a dispatch that ended in an error counts as done only when a reply was delivered', async () => {
   await withServeFixture(async (fixture) => {
-    const supervisor = fixture.startServe({
-      GLISSA_TEST_REPLAY_USER: '0',
-      GLISSA_TEST_EMIT_TOOL_RESULT: '1',
-      GLISSA_TEST_EMIT_REPLY: '1',
-    })
-    await fixture.waitForLogEvent(({ event }) => event === 'poller_ready', 'poller readiness')
-    assert.equal(await sendDispatchToken(fixture.socketPath, 'surface'), 'accepted')
-    await waitForCondition(
-      async () => await sendDispatchToken(fixture.socketPath, 'surface') === 'accepted',
-      'a later surface dispatch once the unattributed turn ended',
-    )
-    await sendDispatchToken(fixture.socketPath, 'tasks')
-    await waitForCondition(
-      async () => Boolean((await fixture.readState().catch(() => ({}))).lastDispatchAt?.tasks),
-      'serve state written after every earlier event',
-    )
-    assert.deepEqual((await fixture.readState()).lastReplyAt, {})
-    await fixture.stopServe(supervisor)
+    const markerPath = join(fixture.temporaryDirectory, 'state', 'first-start')
+    await writeFile(markerPath, '')
+    await writeFile(join(fixture.temporaryDirectory, 'telegram', 'access.json'), JSON.stringify({ dmPolicy: 'allowlist', allowFrom: ['777'], groups: {} }))
+    const undeliveredTurns = [
+      { GLISSA_TEST_REFUSE_TURNS: '1' },
+      { GLISSA_TEST_REFUSE_TURNS: '1', GLISSA_TEST_EMIT_REPLY: '1', GLISSA_TEST_REPLY_IS_ERROR: 'true' },
+      { GLISSA_TEST_RESULT_IS_ERROR: 'true' },
+    ]
+    for (const undeliveredTurn of undeliveredTurns) {
+      const capturedLineCount = (await fixture.readCapturedLines()).length
+      const supervisor = fixture.startServe(undeliveredTurn)
+      await waitForCondition(async () => (await fixture.readCapturedLines()).length > capturedLineCount, 'first-start hello')
+      for (const surfaceAttempt of ['first', 'second']) {
+        await waitForCondition(async () => await sendDispatchToken(fixture.socketPath, 'surface') === 'accepted', `${surfaceAttempt} surface accepted`)
+      }
+      await fixture.stopServe(supervisor)
+      assert.deepEqual((await fixture.readState().catch(() => ({ lastDispatchAt: {} }))).lastDispatchAt, {})
+      assert.ok((await stat(markerPath)).isFile())
+    }
+
+    const deliveredThenRefused = fixture.startServe({ GLISSA_TEST_REFUSE_TURNS: '1', GLISSA_TEST_EMIT_REPLY: '1' })
+    await waitForCondition(async () => stat(markerPath).then(() => false, (error) => error.code === 'ENOENT'), 'first-start marker removal')
+    await fixture.stopServe(deliveredThenRefused)
+    assert.deepEqual(Object.keys((await fixture.readState()).lastDispatchAt), ['hello'])
   })
 })
 

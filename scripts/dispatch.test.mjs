@@ -275,7 +275,7 @@ test('a surface update goes out only in waking hours, 90 minutes apart, with som
     await writeFile(join(temporaryDirectory, 'tasks.json'), JSON.stringify({ tasks: [] }))
     await writeFile(join(temporaryDirectory, 'config.json'), await readFile(new URL('../config.example.json', import.meta.url), 'utf8'))
     const writeCalendarEvents = (calendarEvents) => writeFile(calendarCommandPath, `#!/bin/sh\necho '${JSON.stringify(calendarEvents)}'\n`, { mode: 0o755 })
-    const writeLastSurfaceAt = (lastSurfaceAt) => writeFile(join(temporaryDirectory, 'serve-state.json'), JSON.stringify({ lastDispatchAt: { surface: lastSurfaceAt }, lastReplyAt: {} }))
+    const writeLastSurfaceAt = (lastSurfaceAt) => writeFile(join(temporaryDirectory, 'serve-state.json'), JSON.stringify({ lastDispatchAt: { surface: lastSurfaceAt } }))
     const meetingAttendedAs = (responseStatus) => [{ start: { dateTime: '2027-06-28T10:00:00-05:00' }, end: { dateTime: '2027-06-28T11:00:00-05:00' }, attendees: [{ self: true, responseStatus }] }]
     let connectionCount = 0
     const server = createServer((connection) => {

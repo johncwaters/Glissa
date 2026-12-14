@@ -85,10 +85,14 @@ while IFS= read -r inputLine; do
     printf '{"type":"user","uuid":"%s","message":{"role":"user","content":[{"type":"text","text":"expanded skill body, not the prompt line"}]}}\n' "$dispatchId"
   fi
   if [ "\${GLISSA_TEST_EMIT_REPLY:-0}" = "1" ]; then
-    printf '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__plugin_telegram_telegram__reply","input":{"text":"%s"}}]}}\n' "\${GLISSA_TEST_MARKER:-fixture-marker}"
+    printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"reply-1","name":"mcp__plugin_telegram_telegram__reply","input":{"text":"%s"}}]}}\n' "\${GLISSA_TEST_MARKER:-fixture-marker}"
+    printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"reply-1","is_error":%s,"content":"sent"}]}}\n' "\${GLISSA_TEST_REPLY_IS_ERROR:-false}"
+  fi
+  if [ "\${GLISSA_TEST_REFUSE_TURNS:-0}" = "1" ]; then
+    printf '{"type":"assistant","error":"server_error","message":{"content":[{"type":"text","text":"API Error: 529"}]}}\n'
   fi
   if [ "\${GLISSA_TEST_EMIT_RESULT:-1}" = "1" ]; then
-    printf '{"type":"result","subtype":"success","is_error":false,"result":"%s"}\n' "\${GLISSA_TEST_MARKER:-fixture-marker}"
+    printf '{"type":"result","subtype":"success","is_error":%s,"result":"%s"}\n' "\${GLISSA_TEST_RESULT_IS_ERROR:-false}" "\${GLISSA_TEST_MARKER:-fixture-marker}"
     printf '{"type":"command_lifecycle","command_uuid":"%s","state":"completed"}\n' "$dispatchId"
   fi
 done
