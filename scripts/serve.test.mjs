@@ -380,7 +380,7 @@ test('a user echo whose text is not the prompt still attributes the mode whose u
   })
 })
 
-test('a dispatch that ended in an error counts as done only when a reply was delivered', async () => {
+test('a dispatch whose turn or reply failed counts as done only when a reply was delivered', async () => {
   await withServeFixture(async (fixture) => {
     const markerPath = join(fixture.temporaryDirectory, 'state', 'first-start')
     await writeFile(markerPath, '')
@@ -389,6 +389,7 @@ test('a dispatch that ended in an error counts as done only when a reply was del
       { GLISSA_TEST_REFUSE_TURNS: '1' },
       { GLISSA_TEST_REFUSE_TURNS: '1', GLISSA_TEST_EMIT_REPLY: '1', GLISSA_TEST_REPLY_IS_ERROR: 'true' },
       { GLISSA_TEST_RESULT_IS_ERROR: 'true' },
+      { GLISSA_TEST_EMIT_REPLY: '1', GLISSA_TEST_REPLY_IS_ERROR: 'true' },
     ]
     for (const undeliveredTurn of undeliveredTurns) {
       const capturedLineCount = (await fixture.readCapturedLines()).length
@@ -554,6 +555,44 @@ test('SIGTERM waits for an open Telegram channel turn without a dispatch, and th
     assert.equal(supervisor.exitCode, null)
     await writeFile(releaseFilePath, '')
     assert.equal(await waitForProcessExit(supervisor), 0)
+  })
+})
+
+test('a refused sign-in holds timed runs across a restart until a turn succeeds', async () => {
+  await withServeFixture(async (fixture) => {
+    const startReady = async (overrides) => {
+      const readyCount = (await fixture.readLoggedEvents().catch(() => [])).filter(({ event }) => event === 'poller_ready').length
+      const supervisor = fixture.startServe(overrides)
+      await waitForCondition(async () => (await fixture.readLoggedEvents()).filter(({ event }) => event === 'poller_ready').length > readyCount, 'poller readiness')
+      return supervisor
+    }
+    const refused = await startReady({ GLISSA_TEST_REFUSE_TURNS: '1', GLISSA_TEST_REFUSAL_KIND: 'authentication_failed' })
+    assert.equal(await sendDispatchToken(fixture.socketPath, 'tasks'), 'accepted')
+    await fixture.waitForLogEvent(({ event }) => event === 'session_refused', 'the refusal')
+    assert.equal(await sendDispatchToken(fixture.socketPath, 'surface'), 'held')
+    await fixture.stopServe(refused)
+
+    const restarted = await startReady({})
+    assert.equal(await sendDispatchToken(fixture.socketPath, 'surface'), 'held')
+    await fixture.stopServe(restarted)
+
+    const expiredHold = { ...(await fixture.readState()).hold, until: '2026-01-01T00:00:00.000Z' }
+    assert.equal(expiredHold.reason, 'API Error: 529')
+    await writeFile(join(fixture.temporaryDirectory, 'state', 'serve-state.json'), JSON.stringify({ hold: expiredHold }))
+    const erroring = await startReady({ GLISSA_TEST_RESULT_IS_ERROR: 'true' })
+    for (const attempt of ['first', 'second']) {
+      await waitForCondition(async () => await sendDispatchToken(fixture.socketPath, 'tasks') === 'accepted', `${attempt} errored run`)
+    }
+    await fixture.stopServe(erroring)
+    assert.equal((await fixture.readLoggedEvents()).some(({ event }) => event === 'session_resumed'), false)
+
+    const recovered = await startReady({})
+    assert.equal(await sendDispatchToken(fixture.socketPath, 'tasks'), 'accepted')
+    await fixture.waitForLogEvent(({ event }) => event === 'session_resumed', 'the recovery')
+    await fixture.stopServe(recovered)
+    const recoveredState = await fixture.readState()
+    assert.equal(recoveredState.hold, null)
+    assert.deepEqual(Object.keys(recoveredState.lastDispatchAt), ['tasks'])
   })
 })
 

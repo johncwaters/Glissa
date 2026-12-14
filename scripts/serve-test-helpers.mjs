@@ -89,7 +89,7 @@ while IFS= read -r inputLine; do
     printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"reply-1","is_error":%s,"content":"sent"}]}}\n' "\${GLISSA_TEST_REPLY_IS_ERROR:-false}"
   fi
   if [ "\${GLISSA_TEST_REFUSE_TURNS:-0}" = "1" ]; then
-    printf '{"type":"assistant","error":"server_error","message":{"content":[{"type":"text","text":"API Error: 529"}]}}\n'
+    printf '{"type":"assistant","error":"%s","message":{"content":[{"type":"text","text":"API Error: 529"}]}}\n' "\${GLISSA_TEST_REFUSAL_KIND:-server_error}"
   fi
   if [ "\${GLISSA_TEST_EMIT_RESULT:-1}" = "1" ]; then
     printf '{"type":"result","subtype":"success","is_error":%s,"result":"%s"}\n' "\${GLISSA_TEST_RESULT_IS_ERROR:-false}" "\${GLISSA_TEST_MARKER:-fixture-marker}"

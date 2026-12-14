@@ -582,12 +582,12 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
     logEvent('serve', 'session_resumed')
   }
 
-  function updateHoldAfterTurn({ failure, rejectedResetMs }) {
-    if (failure === null) {
+  function updateHoldAfterTurn({ failure, rejectedResetMs }, hasTurnSucceeded) {
+    if (hasTurnSucceeded) {
       clearHold()
       return
     }
-    if (cliErrorKindsOnlyTheOperatorOrAResetCanFix.has(failure.errorKind)) holdAfterRefusedTurn({ ...failure, rejectedResetMs })
+    if (failure !== null && cliErrorKindsOnlyTheOperatorOrAResetCanFix.has(failure.errorKind)) holdAfterRefusedTurn({ ...failure, rejectedResetMs })
   }
 
   function restartWhenFreshSessionDue() {
@@ -751,8 +751,10 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
     if (event.type !== 'result') return
     const endedTurn = work.turn
     work = endTurn(work)
-    if (endedTurn.dispatch !== null && endedTurn.failure === null && event.is_error !== true) recordDispatchDone(endedTurn.dispatch)
-    updateHoldAfterTurn(endedTurn)
+    const hasTurnSucceeded = endedTurn.failure === null && event.is_error !== true
+    const hasAttemptedReply = endedTurn.replyToolUseIds.length > 0
+    if (endedTurn.dispatch !== null && hasTurnSucceeded && !hasAttemptedReply) recordDispatchDone(endedTurn.dispatch)
+    updateHoldAfterTurn(endedTurn, hasTurnSucceeded)
     finishStoppingWhenIdle()
   }
 
