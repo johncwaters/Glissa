@@ -2,6 +2,21 @@
 
 How every post the content skill writes reads, because it goes out under the operator's name. The plan's Playbook `Voice` and `Follow-up policy` rows in `content/plan.json` win over this file where they differ, because they hold what the operator set for their own posts.
 
+## Finding the point
+
+Do this before writing any copy, because a post written from a pull request, release note, or chat thread has no draft whose point it can keep, and paraphrasing the source produced posts the operator cut as incoherent.
+
+1. Write the post's claim as one sentence an engineer outside the operator's team follows with no context: what changed for whom, or what the operator learned, and why it matters. When no such sentence exists, cut the post and say why.
+2. One change or idea per post. A second change from the same work gets its own post or is dropped, never a closing "also" or "a second change landed with it".
+3. Translate the source. It says how the code works; the post says what someone can now do or what went wrong for them. Name a tool, bot, or product a reader outside the team may not know only with a plain-words gloss, or leave the name out, and drop branch, fork, queue, cap, and config detail that reader cannot picture.
+4. The first line is that claim or the problem in motion, in the operator's first person, never a third party's routine. Every later paragraph supports that one claim, and the last line is the takeaway.
+5. Write the LinkedIn and X versions of one subject separately, each for its platform, never one by joining or splitting the other.
+
+A changelog release post keeps the content skill's changelog shape where it differs from steps 2 and 4, its highlight reel and its release link on the last line, because that shape covers a release rather than one change.
+
+Before: "Our support team closes some tickets the triage bot files."
+After: "Our triage bot filed the same bug twice whenever two customers reported it an hour apart, so I made it check open tickets the moment it files, not when it starts."
+
 ## Shape
 
 - Open mid-motion: the first line is the problem already happening, never throat-clearing ("In today's world", "Have you ever wondered").
@@ -27,3 +42,12 @@ How every post the content skill writes reads, because it goes out under the ope
 - Reflexive triplets, "It's not X, it's Y" more than once, stacked rhetorical questions, and uniform sentence length.
 - An aphorism standing in for the fact, a balanced contrast pair the reader must decode, a dramatized cost, or a setup line narrating the story's progress. State the fact plainly.
 - Chat shorthand (lol, tbh, imo, idk), emoticons, and emoji, which the content CLI rejects.
+
+## Before saving
+
+Reread the draft cold, as an engineer who has never heard of the project, and rewrite until all of these hold, because nothing after this step reads the copy before it reaches Buffer:
+
+- The first line alone tells them the point.
+- No word they would have to ask about.
+- Every paragraph serves the one claim, and no second change rides along outside a changelog highlight reel.
+- Nothing reads like a pull request description.
