@@ -1367,7 +1367,7 @@ test('runs the money script only in an operator turn or the money check, and nev
     assert.deepEqual(decideInTurn(commandText, timerTurnOf('money')), { allow: true }, commandText);
     assert.equal(decideInTurn(commandText, {}).allow, false, commandText);
   }
-  for (const commandText of ['node scripts/money.mjs report', 'node scripts/"mon""ey.mjs" report', 'node scripts/mon*.mjs report', 'node scripts/*oney* report', 'node scripts/[m]oney.?js report', 's=money.mjs; node scripts/$s report']) {
+  for (const commandText of ['node scripts/money.mjs report', 'node scripts/"mon""ey.mjs" report', 'node scripts/mon*.mjs report', 'node scripts/*oney* report', 'node scripts/[m]oney.?js report', 'node scripts/{money,x}.mjs report', 'node {x,scripts/mon{ey,}.mjs} report', 'node scripts/{a,{mon,b}ey}.mjs report', 'node scripts/{money,"{",a}.mjs report', 'node scripts/mon{ey.mjs,\\{,x} report', 'node {scripts/money.mjs,report,${HOME}/y}', 'node scripts/{m..m}oney.mjs report', 'node scripts/{[m]on,x}e?.m*s report', `node {scripts/money.mjs,x/{${Array.from({ length: 300 }, (_, choiceIndex) => choiceIndex).join(",")}}}`, 's=money.mjs; node scripts/$s report']) {
     assert.match(decideInTurn(commandText, timerTurnOf('mail-watch')).reason, /only in a turn the operator started or the money check/, commandText);
   }
   for (const commandText of [
@@ -1389,7 +1389,7 @@ test('runs the money script only in an operator turn or the money check, and nev
   assert.match(decideInTurn('cat /srv/state/m*/l*', { ...operatorTurn, moneyDirectory: '/srv/state/money' }).reason, /reaches the money file/);
   const mailWatchTurn = { ...timerTurnOf('mail-watch'), isTimerStartedTurn: () => true };
   assert.match(decideInTurn('grep -h net ~/.claude/projects/p/yesterday.jsonl', mailWatchTurn).reason, /session transcripts/);
-  for (const commandText of ['cat ~/.local/state/glissa/serve-state.json', 'cat ~/.claude/projects/p/session/tool-results/mail.txt', 'ls skills/*/*']) {
+  for (const commandText of ['cat ~/.local/state/glissa/serve-state.json', 'cat ~/.claude/projects/p/session/tool-results/mail.txt', 'ls skills/*/*', "node scripts/tasks.mjs list --json | jq -c '.[] | {id,title,kind,status}'", "node -e 'show({id:x.id,source:x.source,title:x.title,doneAt:x.doneAt})'"]) {
     assert.deepEqual(decideInTurn(commandText, mailWatchTurn), { allow: true }, commandText);
   }
 });

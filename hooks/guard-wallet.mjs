@@ -20,7 +20,6 @@ const walletReadTools = new Set([
 const moneyScriptBasename = 'money.mjs';
 const moneyLedgerMarkers = ['money/ledger', 'glissa_state_dir', 'xdg_state_home'];
 const homePrefixPattern = /^(?:~[^/]*|\$\{?home\}?)(?=\/|$)/;
-const bracesWithoutExpansionPattern = /\{[^},]*\}/g;
 const directoryChangeCommands = new Set(['cd', 'pushd']);
 const recursiveProgramNames = new Set(['find', 'fd', 'fdfind', 'rg', 'ag', 'tree', 'tar', 'rsync', 'zip', '7z']);
 const programsThatReadRecursivelyWithAFlag = new Set(['grep', 'egrep', 'fgrep', 'zgrep', 'diff', 'cp', 'scp', 'ls']);
@@ -96,10 +95,54 @@ function reachesSessionTranscript({ commandPaths, homeDirectory, isRecursive, do
   });
 }
 
+function advanceMatchedLengths(matchedLengths, character, name) {
+  const nextLengths = new Set();
+  for (const matchedLength of matchedLengths) {
+    if (character === '?' || character === name[matchedLength]) nextLengths.add(matchedLength + 1);
+    if (character !== '*') continue;
+    const longestLength = matchedLength === 0 ? name.length - 1 : name.length;
+    for (let length = matchedLength; length <= longestLength; length += 1) nextLengths.add(length);
+  }
+  return nextLengths;
+}
+
+function addOneMoreCharacter(targetLengths, sourceLengths) {
+  for (const matchedLength of [...sourceLengths]) targetLengths.add(matchedLength + 1);
+}
+
+function canUnpairedBracePiecesSpell(shellWord, name) {
+  const lengthsBeforePiece = new Set([0]);
+  const lengthsBeforeBracket = new Set();
+  let matchedLengths = new Set([0]);
+  let previousCharacter = '';
+  let isRange = false;
+  for (const character of `${shellWord},`) {
+    if (character === '.' && previousCharacter === '.') isRange = true;
+    previousCharacter = character;
+    if (/[{},]/.test(character)) {
+      if (isRange) addOneMoreCharacter(lengthsBeforePiece, lengthsBeforePiece);
+      for (const matchedLength of matchedLengths) lengthsBeforePiece.add(matchedLength);
+      matchedLengths = new Set(lengthsBeforePiece);
+      isRange = false;
+      continue;
+    }
+    if (character === '/') {
+      matchedLengths = new Set([0]);
+      continue;
+    }
+    if (character === '[') matchedLengths.forEach((matchedLength) => lengthsBeforeBracket.add(matchedLength));
+    matchedLengths = advanceMatchedLengths(matchedLengths, character, name);
+    if (character === ']') addOneMoreCharacter(matchedLengths, lengthsBeforeBracket);
+  }
+  return lengthsBeforePiece.has(name.length);
+}
+
 function namesMoneyScript(shellWords, doesPathComponentMatch) {
-  return shellWords
-    .map((shellWord) => path.posix.basename(shellWord).replace(bracesWithoutExpansionPattern, 'x'))
-    .some((wordBasename) => !/^\*+$/.test(wordBasename) && doesPathComponentMatch(wordBasename, moneyScriptBasename));
+  return shellWords.some((shellWord) => {
+    if (/[{}]/.test(shellWord)) return canUnpairedBracePiecesSpell(shellWord, moneyScriptBasename);
+    const wordBasename = path.posix.basename(shellWord);
+    return !/^\*+$/.test(wordBasename) && doesPathComponentMatch(wordBasename, moneyScriptBasename);
+  });
 }
 
 export function decideWalletCommand({ toolName, shellWords, doesPathComponentMatch, context }) {
