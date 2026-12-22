@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveDataPath, resolveGlissaStateDirectory } from '../lib/glissa-paths.mjs';
-import { isCalendarDate } from './calendar-date.mjs';
+import { formatMachineCalendarDate, isCalendarDate } from '../lib/calendar-date.mjs';
 import { addUsageExitCode, isMainModule, runCommandLine } from './command-line.mjs';
 import { logEvent } from './log.mjs';
-import { contextByteCap, findContextDigestViolations, findProfileGrammarViolations, localCalendarDate } from './profile.mjs';
+import { contextByteCap, findContextDigestViolations, findProfileGrammarViolations } from './profile.mjs';
 import { isPathInsideDirectory } from './serve-results.mjs';
 
 const memoryDirectoryEnvironmentVariable = 'GLISSA_MEMORY_DIR';
@@ -643,7 +643,7 @@ export async function runMemoryCheckCommand(commandArguments, { environment = pr
   const snapshotOutcome = snapshotMemory({
     memoryDirectory: resolveMemoryDirectory(environment),
     snapshotRootDirectory: resolveSnapshotRootDirectory(environment),
-    today: localCalendarDate(now)
+    today: formatMachineCalendarDate(now)
   });
   if (snapshotOutcome.violations.length > 0) {
     snapshotOutcome.violations.forEach((violation) => writeError(formatViolation(violation)));

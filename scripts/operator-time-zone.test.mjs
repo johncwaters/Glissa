@@ -2,12 +2,19 @@ import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
-import { setTestEnvironment, withTemporaryDirectory } from './fixture-test-helpers.mjs'
-import { formatUtcOffset, getLocalDateAndMinutes, resolveOperatorTimeZone, runOperatorTimeZone } from './operator-time-zone.mjs'
+import { fileURLToPath } from 'node:url'
+import { createConfigDirectoryWithHomeTimeZone, setTestEnvironment, withTemporaryDirectory } from './fixture-test-helpers.mjs'
+import { captureTestCommand } from './process-test-helpers.mjs'
+import { formatUtcOffset, getLocalDateAndMinutes } from '../lib/time-zone.mjs'
+import { resolveOperatorTimeZone, runOperatorTimeZone } from './operator-time-zone.mjs'
 
+const timeZoneScriptPath = fileURLToPath(new URL('./operator-time-zone.mjs', import.meta.url))
 const homeTimeZone = 'America/Chicago'
 
-async function withProfileDirectory(testFunction, environmentOverrides = { GLISSA_HOME_TIME_ZONE: homeTimeZone }) {
+const machineTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+const configDirectory = createConfigDirectoryWithHomeTimeZone(homeTimeZone)
+
+async function withProfileDirectory(testFunction, environmentOverrides = { GLISSA_CONFIG_DIR: configDirectory }) {
   const restoreEnvironment = setTestEnvironment(environmentOverrides)
   try {
     await withTemporaryDirectory('glissa-time-zone-', testFunction)
@@ -16,44 +23,47 @@ async function withProfileDirectory(testFunction, environmentOverrides = { GLISS
   }
 }
 
-test('the configured home zone is the default when the profile directory is missing or empty', async () => {
+function captureStandardErrorWrites(testContext) {
+  const standardErrorWrites = []
+  testContext.mock.method(process.stderr, 'write', (writtenText) => {
+    standardErrorWrites.push(String(writtenText))
+    return true
+  })
+  return standardErrorWrites
+}
+
+test('the home zone in config.json is the default when the profile directory is missing or empty', async (testContext) => {
+  const standardErrorWrites = captureStandardErrorWrites(testContext)
   await withProfileDirectory(async (profileDirectory) => {
     const now = new Date('2027-09-28T13:10:00.000Z')
     assert.equal(resolveOperatorTimeZone({ profileDirectory, now }), homeTimeZone)
     assert.equal(resolveOperatorTimeZone({ profileDirectory: join(profileDirectory, 'missing'), now }), homeTimeZone)
   })
-})
-
-test('UTC is the default when no home zone is configured', async () => {
-  await withProfileDirectory(async (profileDirectory) => {
-    assert.equal(resolveOperatorTimeZone({ profileDirectory, now: new Date('2027-09-28T13:10:00.000Z') }), 'UTC')
-  }, { GLISSA_HOME_TIME_ZONE: undefined })
-})
-
-test('UTC is the default when the configured home zone is invalid, with a warning naming the bad value', async (testContext) => {
-  const standardErrorWrites = []
-  testContext.mock.method(process.stderr, 'write', (writtenText) => {
-    standardErrorWrites.push(String(writtenText))
-    return true
-  })
-  await withProfileDirectory(async (profileDirectory) => {
-    assert.equal(resolveOperatorTimeZone({ profileDirectory, now: new Date('2027-09-28T13:10:00.000Z') }), 'UTC')
-  }, { GLISSA_HOME_TIME_ZONE: 'Mars/Olympus' })
-  testContext.mock.restoreAll()
-  assert.deepEqual(standardErrorWrites, ['operator-time-zone: GLISSA_HOME_TIME_ZONE "Mars/Olympus" is not a valid IANA zone; using UTC\n'])
-})
-
-test('a valid configured home zone writes no warning', async (testContext) => {
-  const standardErrorWrites = []
-  testContext.mock.method(process.stderr, 'write', (writtenText) => {
-    standardErrorWrites.push(String(writtenText))
-    return true
-  })
-  await withProfileDirectory(async (profileDirectory) => {
-    resolveOperatorTimeZone({ profileDirectory, now: new Date('2027-09-28T13:10:00.000Z') })
-  })
   testContext.mock.restoreAll()
   assert.deepEqual(standardErrorWrites, [])
+})
+
+test('the machine zone is the default when config.json is missing, sets no home zone, or sets an invalid one, which warns once', async (testContext) => {
+  const standardErrorWrites = captureStandardErrorWrites(testContext)
+  const invalidConfigDirectory = createConfigDirectoryWithHomeTimeZone('Mars/Olympus')
+  const configDirectories = [join(configDirectory, 'missing'), createConfigDirectoryWithHomeTimeZone(undefined), invalidConfigDirectory, invalidConfigDirectory]
+  for (const checkedConfigDirectory of configDirectories) {
+    await withProfileDirectory(async (profileDirectory) => {
+      assert.equal(resolveOperatorTimeZone({ profileDirectory, now: new Date('2027-09-28T13:10:00.000Z') }), machineTimeZone)
+    }, { GLISSA_CONFIG_DIR: checkedConfigDirectory })
+  }
+  testContext.mock.restoreAll()
+  assert.deepEqual(standardErrorWrites, [`operator-time-zone: homeTimeZone "Mars/Olympus" in ${join(invalidConfigDirectory, 'config.json')} is not a valid IANA zone; using this machine's zone ${machineTimeZone}\n`])
+})
+
+test('UTC is the default when the machine reports no zone that can format a date', async () => {
+  for (const emptyOrUnnamedZone of ['', 'UTC0']) {
+    const { exitCode, stdout, stderr } = await captureTestCommand(process.execPath, [timeZoneScriptPath], {
+      env: { ...process.env, TZ: emptyOrUnnamedZone, GLISSA_CONFIG_DIR: join(configDirectory, 'missing'), GLISSA_PROFILE_DIR: join(configDirectory, 'missing') },
+    })
+    assert.equal(exitCode, 0, stderr)
+    assert.match(stdout, /^UTC \+00:00 /)
+  }
 })
 
 test('the latest in-effect from-date wins across profile files', async () => {

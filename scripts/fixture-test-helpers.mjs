@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,6 +13,13 @@ export function createTemporaryDirectoryRemovedAfterTest(prefix) {
   const { temporaryDirectoryPath, removeTemporaryDirectory } = createTemporaryDirectory(prefix)
   after(removeTemporaryDirectory)
   return temporaryDirectoryPath
+}
+
+export function createConfigDirectoryWithHomeTimeZone(homeTimeZone) {
+  const configDirectory = createTemporaryDirectoryRemovedAfterTest('glissa-config-')
+  const config = { operator: { name: 'Sam', pronouns: 'they/them' }, accounts: [], modules: [], homeTimeZone }
+  writeFileSync(join(configDirectory, 'config.json'), JSON.stringify(config))
+  return configDirectory
 }
 
 export async function withTemporaryDirectory(prefix, testFunction) {

@@ -6,7 +6,7 @@ import { homedir } from 'node:os'
 import test from 'node:test'
 import { addUsageExitCode, nothingToDoExitCode, unreadableStateExitCode } from './command-line.mjs'
 import { getChangelogFilePath, getContentFilePath, getMissingReadiness, getScheduledAt, isChangelogPostDue, runContentCommand } from './content.mjs'
-import { withTemporaryDirectory } from './fixture-test-helpers.mjs'
+import { createConfigDirectoryWithHomeTimeZone, setTestEnvironment, withTemporaryDirectory } from './fixture-test-helpers.mjs'
 import { readJsonFile } from '../lib/json-file.mjs'
 import { captureTestCommand } from './process-test-helpers.mjs'
 
@@ -432,6 +432,20 @@ test('empty today, week, and due-metrics return nothing-to-do', async () => {
       assert.deepEqual((await collectContentCommandOutput(contentFilePath, [command])).outputLines, [])
     }
   })
+})
+
+test('a publication time without an offset is in the plan zone, wherever the operator is', async () => {
+  const configDirectory = createConfigDirectoryWithHomeTimeZone('Asia/Tokyo')
+  const restoreEnvironment = setTestEnvironment({ GLISSA_CONFIG_DIR: configDirectory, GLISSA_PROFILE_DIR: join(configDirectory, 'missing') })
+  try {
+    await withTemporaryLedger(async (contentFilePath) => {
+      await initializeLedger(contentFilePath)
+      await collectContentCommandOutput(contentFilePath, ['set', 'L01', 'status=published', 'publishedAt=2026-10-13T09:20'])
+      assert.equal((await readPost(contentFilePath)).publishedAt, '2026-10-13T15:20:00.000Z')
+    })
+  } finally {
+    restoreEnvironment()
+  }
 })
 
 test('set updates every allowed scalar and metric path and normalizes publication time', async () => {

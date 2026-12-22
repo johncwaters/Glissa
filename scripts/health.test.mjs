@@ -5,11 +5,11 @@ import { createServer } from 'node:net'
 import { join } from 'node:path'
 import test, { after } from 'node:test'
 import { appendChatRecords, readChatRecords } from './chat-log.mjs'
-import { setTestEnvironment, withTemporaryDirectory, withTestEnvironment } from './fixture-test-helpers.mjs'
+import { createConfigDirectoryWithHomeTimeZone, setTestEnvironment, withTemporaryDirectory, withTestEnvironment } from './fixture-test-helpers.mjs'
 import { checkHealth } from './health.mjs'
 import { closeServer, listenOnUnixSocket } from './serve-test-helpers.mjs'
 
-const restoreHomeTimeZone = setTestEnvironment({ GLISSA_HOME_TIME_ZONE: 'America/Chicago' })
+const restoreHomeTimeZone = setTestEnvironment({ GLISSA_CONFIG_DIR: createConfigDirectoryWithHomeTimeZone('America/Chicago') })
 after(restoreHomeTimeZone)
 
 async function withHealthFixture(now, testFunction, { createSocket = true } = {}) {

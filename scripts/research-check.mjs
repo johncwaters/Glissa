@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { addUsageExitCode, isMainModule, runCommandLine } from './command-line.mjs'
-import { isCalendarDate } from './calendar-date.mjs'
+import { isCalendarDate } from '../lib/calendar-date.mjs'
 import { readFrontmatter } from './frontmatter.mjs'
 
 export const researchViolationsExitCode = 4

@@ -2,6 +2,7 @@ import { readFile, readdir } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { addUsageExitCode, isMainModule, runCommandLine } from './command-line.mjs'
 import { getTaskIds } from './tasks.mjs'
+import { isCalendarDate } from '../lib/calendar-date.mjs'
 
 export const briefViolationsExitCode = 4
 
@@ -332,10 +333,7 @@ export function findBriefViolations(fileText, { filePath = '', taskIds = [] } = 
 }
 
 function dateFromIsoDate(isoDate) {
-  const [year, month, day] = isoDate.split('-').map(Number)
-  const date = new Date(Date.UTC(year, month - 1, day))
-  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return undefined
-  return date
+  return isCalendarDate(isoDate) ? new Date(isoDate) : undefined
 }
 
 function morningBriefDateFromFilePath(filePath) {

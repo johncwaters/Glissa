@@ -2,13 +2,13 @@ import { execFile } from 'node:child_process'
 import { lstat, mkdir, readdir, readFile, rmdir, stat, unlink } from 'node:fs/promises'
 import { dirname, join, relative } from 'node:path'
 import { promisify } from 'node:util'
-import { isCalendarDate } from './calendar-date.mjs'
+import { addDays, isCalendarDate } from '../lib/calendar-date.mjs'
+import { findInstantAtLocalTime, formatLocalTimestamp, getLocalDateAndMinutes } from '../lib/time-zone.mjs'
 import { addUsageExitCode, isMainModule, nothingToDoExitCode, parseFlags, readProcessStandardInput, runCommandLine, unreadableStateExitCode } from './command-line.mjs'
 import { expandHomePath, resolveDataPath, resolveGlissaConfigDirectory } from '../lib/glissa-paths.mjs'
 import { isPlainObject, validateStringFields } from '../lib/object-fields.mjs'
 import { readGlissaConfig } from './glissa-config.mjs'
 import { readJsonFile, withJsonFileLock, writeJsonFileAtomically } from '../lib/json-file.mjs'
-import { formatLocalTimestamp, getLocalDateAndMinutes } from './operator-time-zone.mjs'
 import { parseWhen } from './tasks.mjs'
 
 const postStatuses = new Set(['draft', 'queued', 'published', 'skipped'])
@@ -81,20 +81,10 @@ function validateTimeZone(timeZone) {
 }
 
 export function getScheduledAt(post, timeZone) {
-  const localTimestamp = Date.parse(`${post.plannedDate}T${post.slot}:00.000Z`)
   const [hour, minute] = post.slot.split(':').map(Number)
-  const scheduledMinutes = hour * 60 + minute
-  const offsets = new Set([-86_400_000, 0, 86_400_000].map((shiftMs) => {
-    const sampledTimestamp = localTimestamp + shiftMs
-    const { calendarDate, minutesAfterMidnight } = getLocalDateAndMinutes(new Date(sampledTimestamp), timeZone)
-    return Date.parse(`${calendarDate}T00:00:00.000Z`) + minutesAfterMidnight * 60_000 - sampledTimestamp
-  }))
-  const matchingTimestamps = [...offsets].map((offsetMs) => localTimestamp - offsetMs).filter((timestamp) => {
-    const { calendarDate, minutesAfterMidnight } = getLocalDateAndMinutes(new Date(timestamp), timeZone)
-    return calendarDate === post.plannedDate && minutesAfterMidnight === scheduledMinutes
-  })
-  if (matchingTimestamps.length === 0) throw new Error(`Nonexistent scheduled local time: ${post.plannedDate} ${post.slot}`)
-  return new Date(Math.min(...matchingTimestamps)).toISOString()
+  const scheduledAt = findInstantAtLocalTime(post.plannedDate, hour * 60 + minute, timeZone)
+  if (!scheduledAt) throw new Error(`Nonexistent scheduled local time: ${post.plannedDate} ${post.slot}`)
+  return scheduledAt.toISOString()
 }
 
 export function getMissingReadiness(post) {
@@ -147,8 +137,8 @@ function normalizePost(post, timeZone) {
   for (const fieldName of postTextFields) {
     if (normalizedPost[fieldName] !== null && typeof normalizedPost[fieldName] !== 'string') throw new Error(`Post field must be a string or null: ${fieldName}`)
   }
-  if (normalizedPost.publishedAt && !parseIsoTimestamp(normalizedPost.publishedAt)) throw new Error('Invalid publishedAt')
-  if (normalizedPost.rewrittenAt && !parseIsoTimestamp(normalizedPost.rewrittenAt)) throw new Error('Invalid rewrittenAt')
+  if (normalizedPost.publishedAt && !parseIsoTimestamp(normalizedPost.publishedAt, timeZone)) throw new Error('Invalid publishedAt')
+  if (normalizedPost.rewrittenAt && !parseIsoTimestamp(normalizedPost.rewrittenAt, timeZone)) throw new Error('Invalid rewrittenAt')
   if (normalizedPost.changelogThrough !== undefined && !isReleaseVersion(normalizedPost.changelogThrough)) throw new Error('Invalid changelogThrough')
   if (normalizedPost.metrics === undefined) normalizedPost.metrics = {}
   validateMetrics(normalizedPost.metrics)
@@ -227,7 +217,7 @@ function formatPost(post, timeZone) {
 function listScheduledPosts(command, argumentsToParse, ledger, now, writeOutput) {
   const flags = parseFlags(argumentsToParse, new Set(['--json']))
   const { calendarDate } = getLocalDateAndMinutes(now, ledger.timeZone)
-  const endDate = addDaysToCalendarDate(calendarDate, command === 'week' ? 6 : 0)
+  const endDate = addDays(calendarDate, command === 'week' ? 6 : 0)
   const posts = ledger.posts.filter((post) => post.plannedDate >= calendarDate && post.plannedDate <= endDate)
     .map((post) => extendPost(post, ledger.timeZone))
     .sort((firstPost, secondPost) => firstPost.scheduledAt.localeCompare(secondPost.scheduledAt))
@@ -247,12 +237,12 @@ function showPost(argumentsToParse, ledger, writeOutput) {
   writeOutput(JSON.stringify(extendPost(findPost(ledger, argumentsToParse[0]), ledger.timeZone), null, 2))
 }
 
-function parseIsoTimestamp(value) {
+function parseIsoTimestamp(value, timeZone) {
   if (value.startsWith('+')) return null
-  return parseWhen(value)
+  return parseWhen(value, new Date(), () => timeZone)
 }
 
-function parseSetting(assignment) {
+function parseSetting(assignment, timeZone) {
   const equalsIndex = assignment.indexOf('=')
   if (equalsIndex < 1) throw new Error(`Invalid setting: ${assignment}`)
   const path = assignment.slice(0, equalsIndex)
@@ -264,7 +254,7 @@ function parseSetting(assignment) {
   if (path === 'bufferPostId' && value === '') return { path, value: null }
   if (path === 'bufferPostId' && value.trim()) return { path, value }
   if (path === 'rewrittenAt' && value === '') return { path, value: null }
-  if ((path === 'publishedAt' || path === 'rewrittenAt') && parseIsoTimestamp(value)) return { path, value: parseIsoTimestamp(value).toISOString() }
+  if ((path === 'publishedAt' || path === 'rewrittenAt') && parseIsoTimestamp(value, timeZone)) return { path, value: parseIsoTimestamp(value, timeZone).toISOString() }
   if (path === 'metrics.amplified' && ['yes', 'no'].includes(value)) return { path, value }
   const metricMatch = /^metrics\.(72h|7d)\.([a-zA-Z]+)$/.exec(path)
   if (metricMatch && metricNames.includes(metricMatch[2]) && /^\d+$/.test(value) && isNonNegativeInteger(Number(value))) return { path, value: Number(value) }
@@ -436,10 +426,11 @@ async function setPost(argumentsToParse, contentFilePath, now, readStandardInput
   if (!postId || assignments.length === 0) throw new Error('Post id and settings are required')
   const usesStandardInput = assignments.includes('--stdin')
   if (usesStandardInput) parseFlags(assignments, new Set(['--stdin']))
-  const settings = usesStandardInput ? await readTextSettings(readStandardInput) : assignments.map(parseSetting)
-  rejectChatShorthand(settings)
+  const textSettings = usesStandardInput ? await readTextSettings(readStandardInput) : null
   return withJsonFileLock(contentFilePath, async () => {
     const ledger = await readLedger(contentFilePath)
+    const settings = textSettings ?? assignments.map((assignment) => parseSetting(assignment, ledger.timeZone))
+    rejectChatShorthand(settings)
     const post = findPost(ledger, postId)
     const isRewrite = settings.some(({ path, value }) => (path === 'copy' || path === 'threadFollowUps') && value !== post[path])
     const marksRewritten = isRewrite || settings.some(({ path }) => path === 'rewrittenAt')
@@ -518,18 +509,12 @@ function showScoreboard(argumentsToParse, ledger, writeOutput) {
   platforms.forEach((platform) => writeOutput(`${platform}  ${summaries[platform].publishedCount} published  ${formatMedian(summaries[platform])}`))
 }
 
-function addDaysToCalendarDate(calendarDate, dayCount) {
-  const shiftedDate = new Date(`${calendarDate}T00:00:00.000Z`)
-  shiftedDate.setUTCDate(shiftedDate.getUTCDate() + dayCount)
-  return shiftedDate.toISOString().slice(0, 10)
-}
-
 function findOpenChangelogPostSlot(ledger, now) {
   const { calendarDate } = getLocalDateAndMinutes(now, ledger.timeZone)
   const earliestScheduledMs = now.getTime() + changelogPostLeadMinutes * 60_000
   const maxDayOffset = Math.ceil(ledger.posts.length / (changelogPostLatestHour - changelogPostEarliestHour + 1)) + 1
   for (let dayOffset = 0; dayOffset <= maxDayOffset; dayOffset += 1) {
-    const plannedDate = addDaysToCalendarDate(calendarDate, dayOffset)
+    const plannedDate = addDays(calendarDate, dayOffset)
     for (let hour = changelogPostEarliestHour; hour <= changelogPostLatestHour; hour += 1) {
       const slot = `${String(hour).padStart(2, '0')}:00`
       if (isSlotOccupied(ledger, 'x', plannedDate, slot)) continue

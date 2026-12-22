@@ -1,16 +1,9 @@
-const dayMs = 86_400_000
+import { addDays, countDaysBetween } from '../lib/calendar-date.mjs'
+
 const nearLimitShare = 0.8
 const maxPayoffMonths = 600
 const settledBalance = 0.005
 export const maxMatchedDays = 5
-
-export function addDays(calendarDate, dayCount) {
-  return new Date(Date.parse(`${calendarDate}T00:00:00Z`) + dayCount * dayMs).toISOString().slice(0, 10)
-}
-
-export function countDaysBetween(earlierDate, laterDate) {
-  return Math.round((Date.parse(laterDate) - Date.parse(earlierDate)) / dayMs)
-}
 
 export function addMonths(calendarMonth, monthCount) {
   const [year, month] = calendarMonth.split('-').map(Number)

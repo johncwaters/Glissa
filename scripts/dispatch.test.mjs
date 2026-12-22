@@ -6,13 +6,12 @@ import { join } from 'node:path'
 import test, { after } from 'node:test'
 import { runDispatch as dispatchCommand } from './dispatch.mjs'
 import { readLoggedEvents } from './file-test-helpers.mjs'
-import { createTemporaryDirectoryRemovedAfterTest, setTestEnvironment, withTemporaryDirectory } from './fixture-test-helpers.mjs'
+import { createConfigDirectoryWithHomeTimeZone, createTemporaryDirectoryRemovedAfterTest, setTestEnvironment, withTemporaryDirectory } from './fixture-test-helpers.mjs'
 import { captureTestCommand } from './process-test-helpers.mjs'
 import { closeServer, listenOnUnixSocket, waitForCondition, withServeFixture } from './serve-test-helpers.mjs'
 
 const restoreTestEnvironment = setTestEnvironment({
-  GLISSA_HOME_TIME_ZONE: 'America/Chicago',
-  GLISSA_CONFIG_DIR: join(createTemporaryDirectoryRemovedAfterTest('glissa-dispatch-config-'), 'absent'),
+  GLISSA_CONFIG_DIR: createConfigDirectoryWithHomeTimeZone('America/Chicago'),
   GLISSA_LOG_FILE: join(createTemporaryDirectoryRemovedAfterTest('glissa-dispatch-log-'), 'glissa.jsonl'),
 })
 after(restoreTestEnvironment)

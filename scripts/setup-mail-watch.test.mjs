@@ -162,7 +162,7 @@ test('installing units warns about every local environment key when the local en
   await withSetupFixture(async (fixture) => {
     const installResult = await runInstallUnitsScript(fixture)
     assert.equal(installResult.exitCode, 0)
-    assert.match(installResult.stderr, /install: warning: .*local\.env is missing; .*GLISSA_RESULT_HOST GLISSA_RESULT_LOGIN GLISSA_RESULT_SELF_ADDRESSES GLISSA_HOME_TIME_ZONE/)
+    assert.match(installResult.stderr, /install: warning: .*local\.env is missing; .*GLISSA_RESULT_HOST GLISSA_RESULT_LOGIN GLISSA_RESULT_SELF_ADDRESSES/)
   })
 })
 
@@ -170,7 +170,7 @@ test('installing units names each key the local env file lacks and still install
   await withSetupFixture(async (fixture) => {
     const configurationDirectory = join(fixture.homeDirectory, '.config', 'glissa')
     await mkdir(configurationDirectory, { recursive: true })
-    await writeFile(join(configurationDirectory, 'local.env'), 'GLISSA_RESULT_HOST=host.example\nGLISSA_HOME_TIME_ZONE=America/Chicago\n')
+    await writeFile(join(configurationDirectory, 'local.env'), 'GLISSA_RESULT_HOST=host.example\n')
     const installResult = await runInstallUnitsScript(fixture)
     assert.equal(installResult.exitCode, 0)
     const warningLines = installResult.stderr.split('\n').filter((stderrLine) => stderrLine.startsWith('install: warning:'))
@@ -183,7 +183,7 @@ test('installing units stays quiet when the local env file carries every key', a
   await withSetupFixture(async (fixture) => {
     const configurationDirectory = join(fixture.homeDirectory, '.config', 'glissa')
     await mkdir(configurationDirectory, { recursive: true })
-    await writeFile(join(configurationDirectory, 'local.env'), 'GLISSA_RESULT_HOST=host.example\nGLISSA_RESULT_LOGIN=login@example.com\nGLISSA_RESULT_SELF_ADDRESSES=100.64.0.1\nGLISSA_HOME_TIME_ZONE=America/Chicago\n')
+    await writeFile(join(configurationDirectory, 'local.env'), 'GLISSA_RESULT_HOST=host.example\nGLISSA_RESULT_LOGIN=login@example.com\nGLISSA_RESULT_SELF_ADDRESSES=100.64.0.1\n')
     const installResult = await runInstallUnitsScript(fixture)
     assert.equal(installResult.exitCode, 0)
     assert.doesNotMatch(installResult.stderr, /install: warning/)

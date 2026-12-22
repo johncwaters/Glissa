@@ -1,6 +1,6 @@
 import { mkdir, readdir, readFile, rename, stat } from 'node:fs/promises'
 import { basename, resolve } from 'node:path'
-import { isCalendarDate } from './calendar-date.mjs'
+import { formatMachineCalendarDate, isCalendarDate } from '../lib/calendar-date.mjs'
 import { addUsageExitCode, isMainModule, nothingToDoExitCode, parseFlags, runCommandLine } from './command-line.mjs'
 import { readFrontmatter } from './frontmatter.mjs'
 import { resolveDataPath } from '../lib/glissa-paths.mjs'
@@ -408,13 +408,6 @@ function parseProfileCommandOptions(commandArguments) {
   throw new Error('Unknown command')
 }
 
-export function localCalendarDate(now) {
-  const year = now.getFullYear()
-  const month = String(now.getMonth() + 1).padStart(2, '0')
-  const day = String(now.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
-}
-
 export async function runProfileCommand(commandArguments, { profileDirectory = getProfileDirectory(), writeOutput = console.log, writeError = console.error, now = new Date() } = {}) {
   let commandOptions
   try {
@@ -427,7 +420,7 @@ export async function runProfileCommand(commandArguments, { profileDirectory = g
   if (commandOptions.command === 'expire') {
     const expiredProfiles = await expireProfiles({
       profileDirectory: commandOptions.profileDirectory || profileDirectory,
-      today: commandOptions.today || localCalendarDate(now),
+      today: commandOptions.today || formatMachineCalendarDate(now),
     })
     const archivedDomains = Object.entries(expiredProfiles.archivedLinesByDomain)
     const failedDomains = Object.entries(expiredProfiles.failureMessagesByDomain)

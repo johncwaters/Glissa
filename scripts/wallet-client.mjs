@@ -1,7 +1,7 @@
 import { readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { addDays, countDaysBetween } from './money-math.mjs'
+import { addDays, countDaysBetween } from '../lib/calendar-date.mjs'
 
 const walletEndpoint = 'https://mcp.wallet.budgetbakers.com'
 const walletReadToolNames = new Set(['get_client_profile', 'get_accounts', 'get_records'])

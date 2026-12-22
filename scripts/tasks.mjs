@@ -4,6 +4,8 @@ import { readJsonFile, withJsonFileLock, writeJsonFileAtomically } from '../lib/
 import { isPlainObject, validateStringFields } from '../lib/object-fields.mjs'
 import { resolveDataPath } from '../lib/glissa-paths.mjs'
 import { resolveOperatorTimeZone } from './operator-time-zone.mjs'
+import { isCalendarDate } from '../lib/calendar-date.mjs'
+import { findInstantAtLocalTime } from '../lib/time-zone.mjs'
 import { getProfileDirectory } from './profile.mjs'
 
 const taskKinds = new Set(['reminder', 'follow-up', 'todo', 'buy', 'hunt'])
@@ -18,6 +20,8 @@ const maxSeenUrlsPerHunt = 200
 const checkInAfterDays = 5
 const checkInTaskKinds = new Set(['todo', 'reminder', 'follow-up'])
 
+const hoursFromUtcToAnyLocalTime = Array.from({ length: 14 }, (_, index) => index * 2 - 14)
+
 export function parseRelativeTime(when, now = new Date()) {
   const relativeTimeMatch = /^\+(\d+)([mhd])$/.exec(when)
   if (!relativeTimeMatch) return null
@@ -26,14 +30,27 @@ export function parseRelativeTime(when, now = new Date()) {
   return new Date(now.getTime() + amount * millisecondsByUnit[relativeTimeMatch[2]])
 }
 
-export function parseWhen(when, now = new Date()) {
+function findInstantOnOperatorClock(calendarDate, minutesAfterMidnight, resolveTimeZoneAt) {
+  const clockTimeReadAsUtc = Date.parse(calendarDate) + minutesAfterMidnight * 60_000
+  const timeZonesAroundThen = [...new Set(hoursFromUtcToAnyLocalTime.map((hours) => resolveTimeZoneAt(new Date(clockTimeReadAsUtc + hours * 3_600_000))))]
+  const instantByTimeZone = new Map(timeZonesAroundThen.map((timeZone) => [timeZone, findInstantAtLocalTime(calendarDate, minutesAfterMidnight, timeZone)]))
+  const timeZoneInEffectThen = timeZonesAroundThen.find((timeZone) => instantByTimeZone.get(timeZone) && resolveTimeZoneAt(instantByTimeZone.get(timeZone)) === timeZone)
+  return instantByTimeZone.get(timeZoneInEffectThen ?? timeZonesAroundThen[0])
+}
+
+function resolveOperatorTimeZoneAt(instant) {
+  return resolveOperatorTimeZone({ now: instant })
+}
+
+export function parseWhen(when, now = new Date(), resolveTimeZoneAt = resolveOperatorTimeZoneAt) {
   const relativeTime = parseRelativeTime(when, now)
   if (relativeTime) return relativeTime
-  const isIsoDateTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:?\d{2})?$/.test(when)
-  if (!isIsoDateTime) return null
-  const parsedTime = new Date(when)
-  if (Number.isNaN(parsedTime.getTime())) return null
-  return parsedTime
+  const isoDateTimeMatch = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::(\d{2}(?:\.\d{1,3})?))?(Z|[+-]\d{2}:?\d{2})?$/.exec(when)
+  if (!isoDateTimeMatch || !isCalendarDate(isoDateTimeMatch[1]) || Number.isNaN(Date.parse(when))) return null
+  const [, calendarDate, hours, minutes, seconds = '0', offset] = isoDateTimeMatch
+  if (offset) return new Date(when)
+  const startOfMinute = findInstantOnOperatorClock(calendarDate, Number(hours) * 60 + Number(minutes), resolveTimeZoneAt)
+  return startOfMinute && new Date(startOfMinute.getTime() + Math.round(Number(seconds) * 1_000))
 }
 
 export function getTaskFilePath(environment = process.env) {
@@ -120,13 +137,7 @@ async function readTaskInputFromStandardInput(readStandardInput) {
 function parseHuntEndDate(until, now) {
   if (until === undefined) return new Date(now.getTime() + huntLifetimeDays * 86_400_000)
   if (until.startsWith('+')) return null
-  const isPlainDate = /^\d{4}-\d{2}-\d{2}$/.test(until)
-  if (!isPlainDate) return parseWhen(until, now)
-  const [year, month, day] = until.split('-').map(Number)
-  const endDate = new Date(`${until}T23:59:59.999`)
-  const isCalendarDate = endDate.getFullYear() === year && endDate.getMonth() + 1 === month && endDate.getDate() === day
-  if (Number.isNaN(endDate.getTime()) || !isCalendarDate) return null
-  return endDate
+  return parseWhen(isCalendarDate(until) ? `${until}T23:59:59.999` : until, now)
 }
 
 function buildTaskFromInput({ title, kind, due, source, notes, every, until }) {

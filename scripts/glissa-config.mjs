@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { addUsageExitCode, isMainModule, runCommandLine } from './command-line.mjs'
 import { resolveGlissaConfigFilePath } from '../lib/glissa-paths.mjs'
 import { isPlainObject } from '../lib/object-fields.mjs'
-import { isValidTimeZone } from './operator-time-zone.mjs'
+import { isValidTimeZone } from '../lib/time-zone.mjs'
 
 export const knownModuleNames = ['content', 'changelog', 'digest', 'posthog', 'wallet']
 

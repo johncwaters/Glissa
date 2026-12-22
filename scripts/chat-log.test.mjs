@@ -4,10 +4,10 @@ import path from 'node:path'
 import test, { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { appendChatRecords, formatRecall as formatRecallWithProfile, parseTelegramChannelBlocks, pruneChatLog, readChatRecords } from './chat-log.mjs'
-import { createTemporaryDirectoryRemovedAfterTest, setTestEnvironment, withTestEnvironment } from './fixture-test-helpers.mjs'
+import { createConfigDirectoryWithHomeTimeZone, createTemporaryDirectoryRemovedAfterTest, setTestEnvironment, withTestEnvironment } from './fixture-test-helpers.mjs'
 import { captureTestCommand } from './process-test-helpers.mjs'
 
-const restoreHomeTimeZone = setTestEnvironment({ GLISSA_HOME_TIME_ZONE: 'America/Chicago' })
+const restoreHomeTimeZone = setTestEnvironment({ GLISSA_CONFIG_DIR: createConfigDirectoryWithHomeTimeZone('America/Chicago') })
 after(restoreHomeTimeZone)
 
 const chatLogScriptPath = fileURLToPath(new URL('./chat-log.mjs', import.meta.url))

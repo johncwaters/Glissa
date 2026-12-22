@@ -38,7 +38,6 @@ Init does not create `~/.config/glissa/local.env`. Every service unit loads it w
 - `GLISSA_RESULT_PORT`: optional port in result links.
 - `GLISSA_RESULT_LOGIN`: the tailnet login allowed to read results.
 - `GLISSA_RESULT_SELF_ADDRESSES`: comma-separated addresses of this machine, refused as origins.
-- `GLISSA_HOME_TIME_ZONE`: scheduling fallback when no stated profile zone applies, default UTC. Scheduling still reads this environment key rather than `config.homeTimeZone`.
 - `GLISSA_ASSET_BASE_URL`: allowed Buffer asset URL prefix (see Browser).
 
 Keep `--gmail-scope readonly` on every `gog auth add`, including reauthorization: broader Gmail scopes cannot be taken back by the guard. Calendar is authorized read-write, with writes restricted by `hooks/guard-writes-core.mjs`.

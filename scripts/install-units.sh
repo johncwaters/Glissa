@@ -35,9 +35,9 @@ shouldInstallUnit() {
 
 warnAboutMissingLocalEnvironmentKeys() {
   local localEnvironmentPath="$HOME/.config/glissa/local.env"
-  local requiredLocalEnvironmentKeys=(GLISSA_RESULT_HOST GLISSA_RESULT_LOGIN GLISSA_RESULT_SELF_ADDRESSES GLISSA_HOME_TIME_ZONE)
+  local requiredLocalEnvironmentKeys=(GLISSA_RESULT_HOST GLISSA_RESULT_LOGIN GLISSA_RESULT_SELF_ADDRESSES)
   if [ ! -f "$localEnvironmentPath" ]; then
-    echo "install: warning: $localEnvironmentPath is missing; result links and the home time zone need ${requiredLocalEnvironmentKeys[*]}" >&2
+    echo "install: warning: $localEnvironmentPath is missing; result links need ${requiredLocalEnvironmentKeys[*]}" >&2
     return
   fi
   local requiredKey

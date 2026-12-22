@@ -1,7 +1,7 @@
 import { mkdir, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, resolve } from 'node:path'
-import { isCalendarDate } from './calendar-date.mjs'
+import { addDays, countDaysBetween, isCalendarDate } from '../lib/calendar-date.mjs'
 import { resolveGlissaStateDirectory } from '../lib/glissa-paths.mjs'
 import { isPlainObject, validateStringFields } from '../lib/object-fields.mjs'
 import { escapeReservedCharacters } from './brief-format.mjs'
@@ -19,7 +19,6 @@ export const stateFailureExitCode = unreadableStateExitCode
 
 const serpApiMonthlyLimit = 200
 const fetchTimeoutMs = 15_000
-const millisecondsPerDay = 86_400_000
 const maxSearchQueryLength = 120
 const maxListedPrices = 10
 const maxListedPlaces = 10
@@ -149,12 +148,6 @@ async function readTravelInput(command, readStandardInput) {
   return Object.fromEntries(inputFieldNames.map((fieldName) => [fieldName, travelInput[fieldName].trim()]))
 }
 
-function countDaysFromTodayUtc(calendarDate, now) {
-  const requestedDayStart = Date.parse(`${calendarDate}T00:00:00.000Z`)
-  const todayStart = Date.parse(`${now.toISOString().slice(0, 10)}T00:00:00.000Z`)
-  return Math.round((requestedDayStart - todayStart) / millisecondsPerDay)
-}
-
 function validateFlightInput(travelInput) {
   if (!/^[A-Z]{3}$/.test(travelInput.from) || !/^[A-Z]{3}$/.test(travelInput.to)) throw new TravelUsageError('Flight airports must be uppercase IATA codes')
   if (!isCalendarDate(travelInput.date)) throw new TravelUsageError('Flight date is invalid')
@@ -192,7 +185,7 @@ function validatePlaceInput(travelInput) {
 function validateFlightStatusInput(travelInput, now) {
   if (!/^[A-Z0-9]{2,3}\d{1,4}$/.test(travelInput.flight)) throw new TravelUsageError('Flight number is invalid')
   if (!isCalendarDate(travelInput.date)) throw new TravelUsageError('Flight date is invalid')
-  const daysFromToday = countDaysFromTodayUtc(travelInput.date, now)
+  const daysFromToday = countDaysBetween(now.toISOString().slice(0, 10), travelInput.date)
   if (daysFromToday < -aeroApiOldestDaysPast || daysFromToday > aeroApiFurthestDaysAhead) throw new TravelUsageError('Flight date must be within 10 days past and 2 days ahead')
   return travelInput
 }
@@ -526,7 +519,7 @@ async function searchFlightStatus(travelInput, credentials, fetchImplementation)
   const flightStatusUrl = new URL(`https://aeroapi.flightaware.com/aeroapi/flights/${encodeURIComponent(travelInput.flight)}`)
   flightStatusUrl.searchParams.set('ident_type', 'designator')
   flightStatusUrl.searchParams.set('start', travelInput.date)
-  flightStatusUrl.searchParams.set('end', new Date(Date.parse(`${travelInput.date}T00:00:00.000Z`) + millisecondsPerDay).toISOString().slice(0, 10))
+  flightStatusUrl.searchParams.set('end', addDays(travelInput.date, 1))
   const { status, body } = await fetchJson(flightStatusUrl, { headers: { 'x-apikey': apiKey }, acceptedStatuses: [200, 400], fetchImplementation })
   if (status === 400) throw new TravelUsageError('Flight status request was rejected')
   const flights = (Array.isArray(body?.flights) ? body.flights : []).map(trimFlightStatus).filter(Boolean).slice(0, 3)

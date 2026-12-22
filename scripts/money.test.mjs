@@ -3,12 +3,12 @@ import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { createTemporaryDirectoryRemovedAfterTest } from './fixture-test-helpers.mjs'
+import { createConfigDirectoryWithHomeTimeZone, createTemporaryDirectoryRemovedAfterTest } from './fixture-test-helpers.mjs'
 import { simulatePayoff } from './money-math.mjs'
 import { getMoneyLedgerFilePath } from '../lib/glissa-paths.mjs'
 import { isMoneyMessageDue, runMoneyCommand } from './money.mjs'
 
-process.env.GLISSA_HOME_TIME_ZONE = 'America/Denver'
+process.env.GLISSA_CONFIG_DIR = createConfigDirectoryWithHomeTimeZone('America/Denver')
 process.env.GLISSA_LOG_FILE = join(createTemporaryDirectoryRemovedAfterTest('glissa-money-log-'), 'glissa.jsonl')
 
 const accountEntries = [

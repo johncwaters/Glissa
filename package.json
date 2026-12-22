@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "scripts": {
-    "test": "GLISSA_DATA_DIR=\"$(mktemp -d)\" node --test hooks/*.test.mjs lib/*.test.mjs scripts/*.test.mjs"
+    "test": "GLISSA_CONFIG_DIR=\"$(mktemp -d)\" GLISSA_DATA_DIR=\"$(mktemp -d)\" node --test hooks/*.test.mjs lib/*.test.mjs scripts/*.test.mjs"
   },
   "devDependencies": {
     "@posthog/coherence": "1.18.0"

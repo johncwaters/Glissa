@@ -1,6 +1,6 @@
 import { readdir, readFile } from 'node:fs/promises'
 import { join, relative, resolve } from 'node:path'
-import { isCalendarDate } from './calendar-date.mjs'
+import { formatMachineCalendarDate, isCalendarDate } from '../lib/calendar-date.mjs'
 import { addUsageExitCode, isMainModule, nothingToDoExitCode, runCommandLine } from './command-line.mjs'
 import { readFrontmatter } from './frontmatter.mjs'
 import { parseProfileLine } from './profile.mjs'
@@ -79,12 +79,6 @@ export async function auditMemory({ memoryDirectory, today }) {
   ]
 }
 
-function localCalendarDate(now) {
-  const month = String(now.getMonth() + 1).padStart(2, '0')
-  const day = String(now.getDate()).padStart(2, '0')
-  return `${now.getFullYear()}-${month}-${day}`
-}
-
 function parseAuditOptions(commandArguments) {
   const optionValuesByName = new Map()
   for (let argumentIndex = 0; argumentIndex < commandArguments.length; argumentIndex += 2) {
@@ -108,7 +102,7 @@ export async function runMemoryAuditCommand(commandArguments, { memoryDirectory 
   }
   const findings = await auditMemory({
     memoryDirectory: options.memoryDirectory ? resolve(options.memoryDirectory) : memoryDirectory,
-    today: options.today || localCalendarDate(now),
+    today: options.today || formatMachineCalendarDate(now),
   })
   if (findings.length === 0) return nothingToDoExitCode
   findings.forEach(({ kind, where, message }) => writeOutput(`${kind} ${where} ${message}`))

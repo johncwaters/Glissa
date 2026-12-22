@@ -52,12 +52,30 @@ function readTaskIdFromAddOutput(addOutput) {
   return addOutput.split('  ')[0]
 }
 
-test('parses relative and local-zone ISO due times', () => {
+test('parses relative times and rejects text that is no time', () => {
   const now = new Date('2026-09-09T12:00:00.000Z')
   assert.equal(parseRelativeTime('+2h', now)?.toISOString(), '2026-09-09T14:00:00.000Z')
   assert.equal(parseRelativeTime('+9x', now), null)
-  assert.equal(parseWhen('2026-09-09T12:00', now)?.getFullYear(), 2026)
   assert.equal(parseWhen('not-a-time', now), null)
+})
+
+test('a time without an offset is clock time in the zone the operator is in at that time', () => {
+  const now = new Date('2026-12-01T12:00:00.000Z')
+  const departsForTokyoAt = new Date('2026-12-10T18:00:00.000Z')
+  const resolveTimeZoneAt = (instant) => (instant < departsForTokyoAt ? 'America/Denver' : 'Asia/Tokyo')
+  const readTime = (when) => parseWhen(when, now, resolveTimeZoneAt)?.toISOString()
+  assert.equal(readTime('2026-12-05T09:00'), '2026-12-05T16:00:00.000Z')
+  assert.equal(readTime('2026-12-10T10:30'), '2026-12-10T17:30:00.000Z')
+  assert.equal(readTime('2026-12-20T09:00:30.5'), '2026-12-20T00:00:30.500Z')
+  assert.equal(readTime('2026-12-10T12:00'), '2026-12-10T19:00:00.000Z')
+  assert.equal(readTime('2026-12-11T03:00'), '2026-12-10T18:00:00.000Z')
+  assert.equal(readTime('2026-12-20T09:00-07:00'), '2026-12-20T16:00:00.000Z')
+  assert.equal(readTime('2026-02-30T09:00'), undefined)
+  assert.equal(readTime('2026-03-08T02:30'), undefined)
+  const departsMadridAt = new Date('2026-12-11T11:15:00.000Z')
+  const resolveWestboundTimeZoneAt = (instant) => (instant < departsMadridAt ? 'Europe/Madrid' : 'America/Denver')
+  assert.equal(parseWhen('2026-12-11T11:30', now, resolveWestboundTimeZoneAt)?.toISOString(), '2026-12-11T10:30:00.000Z')
+  assert.equal(parseWhen('2026-12-11T12:30', now, resolveWestboundTimeZoneAt)?.toISOString(), '2026-12-11T19:30:00.000Z')
 })
 
 test('adds tasks and lists dated tasks before undated tasks', async () => {

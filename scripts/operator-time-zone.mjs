@@ -1,23 +1,15 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { isCalendarDate } from './calendar-date.mjs'
 import { isMainModule, runCommandLine } from './command-line.mjs'
 import { getProfileDirectory, parseProfileLine } from './profile.mjs'
+import { isCalendarDate } from '../lib/calendar-date.mjs'
+import { resolveGlissaConfigFilePath } from '../lib/glissa-paths.mjs'
+import { readJsonFileSync } from '../lib/json-file.mjs'
+import { formatLocalTimestamp, formatUtcOffset, getLocalDateAndMinutes, isValidTimeZone } from '../lib/time-zone.mjs'
 
 export const surfaceWindow = { startMinutes: 7 * 60, endMinutes: 21 * 60 }
 
 const timeZoneFieldNamePattern = /^Time zone from (\d{4}-\d{2}-\d{2})(?: ([01]\d|2[0-3])([0-5]\d)([+-])(\d{2})(\d{2}))?$/
-const monthNamesByShortName = { Sep: 'Sept' }
-
-export function isValidTimeZone(timeZone) {
-  try {
-    new Intl.DateTimeFormat('en-US', { timeZone })
-    return true
-  } catch (error) {
-    if (error instanceof RangeError) return false
-    throw error
-  }
-}
 
 function parseStatedTimeZoneLine(profileLine) {
   const profileField = parseProfileLine(profileLine)
@@ -51,15 +43,30 @@ function readStatedTimeZoneLines(profileDirectory) {
     .filter(Boolean))
 }
 
-const warnedInvalidHomeTimeZones = new Set()
+const warnedHomeTimeZoneProblems = new Set()
+
+function warnOnceAboutHomeTimeZone(problem, machineTimeZone) {
+  if (!warnedHomeTimeZoneProblems.has(problem)) process.stderr.write(`operator-time-zone: ${problem}; using this machine's zone ${machineTimeZone}\n`)
+  warnedHomeTimeZoneProblems.add(problem)
+}
+
+function readMachineTimeZone() {
+  const { timeZone } = Intl.DateTimeFormat().resolvedOptions()
+  return timeZone && isValidTimeZone(timeZone) ? timeZone : 'UTC'
+}
 
 function readHomeTimeZone() {
-  const configuredHomeTimeZone = process.env.GLISSA_HOME_TIME_ZONE
-  if (!configuredHomeTimeZone) return 'UTC'
-  if (isValidTimeZone(configuredHomeTimeZone)) return configuredHomeTimeZone
-  if (!warnedInvalidHomeTimeZones.has(configuredHomeTimeZone)) process.stderr.write(`operator-time-zone: GLISSA_HOME_TIME_ZONE ${JSON.stringify(configuredHomeTimeZone)} is not a valid IANA zone; using UTC\n`)
-  warnedInvalidHomeTimeZones.add(configuredHomeTimeZone)
-  return 'UTC'
+  const machineTimeZone = readMachineTimeZone()
+  const configFilePath = resolveGlissaConfigFilePath()
+  try {
+    const homeTimeZone = readJsonFileSync(configFilePath)?.homeTimeZone
+    if (homeTimeZone === undefined) return machineTimeZone
+    if (isValidTimeZone(homeTimeZone)) return homeTimeZone
+    warnOnceAboutHomeTimeZone(`homeTimeZone ${JSON.stringify(homeTimeZone)} in ${configFilePath} is not a valid IANA zone`, machineTimeZone)
+  } catch (error) {
+    if (error?.code !== 'ENOENT') warnOnceAboutHomeTimeZone(`${configFilePath} could not be read`, machineTimeZone)
+  }
+  return machineTimeZone
 }
 
 export function resolveOperatorTimeZone({ profileDirectory = getProfileDirectory(), now = new Date() } = {}) {
@@ -73,41 +80,6 @@ export function resolveOperatorTimeZone({ profileDirectory = getProfileDirectory
     timeZoneInEffect = timeZone
   }
   return timeZoneInEffect
-}
-
-export function getLocalDateAndMinutes(now, timeZone) {
-  const dateParts = new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(now)
-  const valueByType = Object.fromEntries(dateParts.map(({ type, value }) => [type, value]))
-  const calendarDate = `${valueByType.year}-${valueByType.month}-${valueByType.day}`
-  if (!isCalendarDate(calendarDate)) throw new Error('Local calendar date is invalid')
-  return { calendarDate, minutesAfterMidnight: Number(valueByType.hour) * 60 + Number(valueByType.minute) }
-}
-
-export function formatLocalTimestamp(timestamp, timeZone) {
-  const dateParts = new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true,
-  }).formatToParts(new Date(timestamp))
-  const valueByType = Object.fromEntries(dateParts.map(({ type, value }) => [type, value]))
-  const monthName = monthNamesByShortName[valueByType.month] || valueByType.month
-  const minuteText = valueByType.minute === '00' ? '' : `:${valueByType.minute}`
-  return `${valueByType.weekday} ${monthName} ${valueByType.day} ${valueByType.hour}${minuteText}${valueByType.dayPeriod.toLowerCase()}`
-}
-
-export function formatUtcOffset(now, timeZone) {
-  const offsetName = new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName: 'longOffset' })
-    .formatToParts(now)
-    .find(({ type }) => type === 'timeZoneName').value
-  const offsetMatch = /^GMT([+-]\d{2}:\d{2})$/.exec(offsetName)
-  return offsetMatch ? offsetMatch[1] : '+00:00'
 }
 
 export function runOperatorTimeZone(commandArguments, { now = new Date(), profileDirectory = getProfileDirectory(), writeOutput = console.log } = {}) {
