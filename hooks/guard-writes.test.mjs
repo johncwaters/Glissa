@@ -74,16 +74,6 @@ test('allows marking a message unread', () => {
 
 const listedCalendarId = 'c_exampleexampleexampleexam1@group.calendar.google.com';
 
-const restrictiveGuestPermissions = {
-  guestsCanInviteOthers: false,
-  guestsCanModify: false,
-  guestsCanSeeGuests: false
-};
-
-function calendarContext(listedCalendarIds = [listedCalendarId]) {
-  return { allowedCalendarIds: new Set(listedCalendarIds) };
-}
-
 const operatorMessageNamingFixtureGuests =
   'invite dana@example.com, stranger@example.com, a@x.com, b@x.com, c@x.com, d@x.com and e@x.com';
 
@@ -130,204 +120,17 @@ function calendarGuestContext({
   };
 }
 
-test('allows a guest on a Calendar hold in a turn the operator started when memory holds the address as a stated contact', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-    summary: 'Coffee with Dana',
-    attendees: [{ email: 'dana@example.com' }],
-    guestPermissions: restrictiveGuestPermissions,
-    notificationLevel: 'NONE'
-  }, calendarGuestContext());
-  assert.deepEqual(decision, { allow: true });
-});
-
-test('denies a guest on a Calendar hold outside a turn the operator started', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-    summary: 'Coffee with Dana',
-    attendees: ['dana@example.com'],
-    guestPermissions: restrictiveGuestPermissions,
-    notificationLevel: 'NONE'
-  }, calendarGuestContext({ operatorStartedTurn: false }));
-  assert.equal(decision.allow, false);
-  assert.match(decision.reason, /only a turn the operator started/);
-});
-
-test('denies a guest when the guard cannot reach the turn origin', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-    summary: 'Coffee with Dana',
-    attendees: ['dana@example.com'],
-    guestPermissions: restrictiveGuestPermissions,
-    notificationLevel: 'NONE'
-  }, {});
-  assert.equal(decision.allow, false);
-  assert.match(decision.reason, /cannot tell who started this turn/);
-});
-
-test('denies a guest when the guard cannot read what the operator asked for', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-    summary: 'Coffee with Dana',
-    attendees: [{ email: 'dana@example.com' }],
-    guestPermissions: restrictiveGuestPermissions,
-    notificationLevel: 'NONE'
-  }, {
-    transcriptPath: '/fixture/transcript.jsonl',
-    readStatedContactText: () => statedContactTextNamingFixtureGuests,
-    readNewestOperatorMessageText: () => operatorMessageNamingFixtureGuests,
-    isOperatorStartedTurn: () => true
-  });
-  assert.equal(decision.allow, false);
-  assert.match(decision.reason, /cannot read what the operator asked for/);
-});
-
-test('denies a guest when the guard cannot reach the contacts memory holds', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-    summary: 'Coffee with Dana',
-    attendees: [{ email: 'dana@example.com' }],
-    guestPermissions: restrictiveGuestPermissions,
-    notificationLevel: 'NONE'
-  }, {
-    transcriptPath: '/fixture/transcript.jsonl',
-    readOperatorExchangeText: () => operatorMessageNamingFixtureGuests,
-    isOperatorStartedTurn: () => true
-  });
-  assert.equal(decision.allow, false);
-  assert.match(decision.reason, /cannot read the contacts memory holds/);
-});
-
-test('denies a guest at every notificationLevel other than NONE', () => {
-  const notifyingLevels = ['ALL', 'EXTERNAL_ONLY', 'none', undefined];
-  notifyingLevels.forEach((notificationLevel) => {
-    const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-      summary: 'Coffee with Dana',
-      attendees: ['dana@example.com'],
-      notificationLevel
-    }, calendarGuestContext());
-    assert.equal(decision.allow, false);
-    assert.match(decision.reason, /notificationLevel/);
-  });
-});
-
-test('allows every attendee field on a Calendar edit under the same gate', () => {
-  const gatedAttendeeFields = {
-    attendees: [{ email: 'dana@example.com' }],
-    attendeeEmails: ['dana@example.com'],
-    addedAttendees: [{ email: 'dana@example.com' }],
-    addedAttendeeEmails: ['dana@example.com']
-  };
-  Object.entries(gatedAttendeeFields).forEach(([fieldName, fieldValue]) => {
-    const allowed = decideToolPermission('mcp__claude_ai_Google_Calendar__update_event', {
-      eventId: 'event-1',
-      guestPermissions: restrictiveGuestPermissions,
-      notificationLevel: 'NONE',
-      [fieldName]: fieldValue
-    }, calendarGuestContext());
-    assert.deepEqual(allowed, { allow: true }, fieldName);
-
-    const refused = decideToolPermission('mcp__claude_ai_Google_Calendar__update_event', {
-      eventId: 'event-1',
-      guestPermissions: restrictiveGuestPermissions,
-      notificationLevel: 'NONE',
-      [fieldName]: fieldValue
-    }, calendarGuestContext({ operatorStartedTurn: false }));
-    assert.equal(refused.allow, false, fieldName);
-    assert.match(refused.reason, new RegExp(fieldName));
-  });
-});
-
-test('denies guest permissions and unknown guest fields even in a turn the operator started', () => {
-  const deniedGuestFields = {
-    guestPermissions: { guestsCanInviteOthers: true, guestsCanModify: false, guestsCanSeeGuests: false },
-    guestList: ['dana@example.com'],
-    inviteeList: ['dana@example.com'],
-    addGoogleMeetUrl: true,
-    addedAttachments: [{ fileUrl: 'https://example.com/x' }]
-  };
-  Object.entries(deniedGuestFields).forEach(([fieldName, fieldValue]) => {
-    const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__update_event', {
-      eventId: 'event-1',
-      notificationLevel: 'NONE',
-      [fieldName]: fieldValue
-    }, calendarGuestContext());
-    assert.equal(decision.allow, false, fieldName);
-    assert.match(decision.reason, new RegExp(fieldName));
-  });
-});
-
-test('allows every attendee field a single call carries when John wrote both addresses', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__update_event', {
-    eventId: 'event-1',
-    attendees: [{ email: 'dana@example.com' }],
-    addedAttendeeEmails: ['stranger@example.com'],
-    guestPermissions: restrictiveGuestPermissions,
-    notificationLevel: 'NONE'
-  }, calendarGuestContext());
-  assert.deepEqual(decision, { allow: true });
-});
-
-test('denies the whole call when a second attendee field carries an address no stated contact line holds', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__update_event', {
-    eventId: 'event-1',
-    attendees: [{ email: 'dana@example.com' }],
-    addedAttendeeEmails: ['stranger@example.com'],
-    guestPermissions: restrictiveGuestPermissions,
-    notificationLevel: 'NONE'
-  }, calendarGuestContext({ statedContactText: '- Dana Rios: dana@example.com (stated 2026-09-16)' }));
-  assert.equal(decision.allow, false);
-  assert.match(decision.reason, /stranger@example\.com is not a contact the operator stated in memory/);
-});
-
-test('denies removing an attendee outright rather than under the guest gate', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__update_event', {
-    eventId: 'event-1',
-    removedAttendeeEmails: ['dana@example.com'],
-    notificationLevel: 'NONE'
-  }, calendarGuestContext());
-  assert.equal(decision.allow, false);
-  assert.match(decision.reason, /removedAttendeeEmails would notify removed attendees/);
-});
-
-test('denies an attendee entry the guard cannot read', () => {
-  const unreadableAttendeeValues = [
-    'dana@example.com',
-    ['not an address'],
-    [{ email: 'dana@example.com', optionalAttendee: true }],
-    [{ email: 'dana@example.com', responseStatus: 'accepted' }],
-    [{ email: 'dana@example.com', additionalGuests: 3 }],
-    [{ email: 'dana@example.com', resource: true }],
-    [{ displayName: 'Dana' }],
-    [{ email: 'dana@example.com', displayName: 'Dana' }],
-    [{ email: 42 }],
-    [['dana@example.com']],
-    [{ email: 'dana@example.com' }, 7]
-  ];
-  unreadableAttendeeValues.forEach((attendeeValue) => {
-    const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-      summary: 'Coffee with Dana',
-      attendees: attendeeValue,
-      notificationLevel: 'NONE'
-    }, calendarGuestContext());
-    assert.equal(decision.allow, false, JSON.stringify(attendeeValue));
-    assert.match(decision.reason, /attendees must be an array of guest addresses/);
-  });
-});
-
-test('allows an attendee entry carrying only an address', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-    summary: 'Coffee with Dana',
-    attendees: [{ email: 'dana@example.com' }],
-    guestPermissions: restrictiveGuestPermissions,
-    notificationLevel: 'NONE'
-  }, calendarGuestContext());
-  assert.deepEqual(decision, { allow: true });
-});
-
 function decideGuestAddress(attendeeEmail, contextOverrides) {
-  return decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-    summary: 'Coffee with Dana',
-    attendees: [{ email: attendeeEmail }],
-    guestPermissions: restrictiveGuestPermissions,
-    notificationLevel: 'NONE'
-  }, calendarGuestContext(contextOverrides));
+  return decideGogGuestCommand(`--add-attendee=${attendeeEmail}`, calendarGuestContext(contextOverrides));
 }
+
+test('denies every connector calendar write and names the wrapper that writes events', () => {
+  for (const actionName of ['create_event', 'update_event', 'delete_event', 'respond_to_event']) {
+    const decision = decideToolPermission(`mcp__claude_ai_Google_Calendar__${actionName}`, { calendarId: 'primary', summary: 'Hold: haircut' });
+    assert.equal(decision.allow, false, actionName);
+    assert.match(decision.reason, /write events with scripts\/gog-calendar\.sh/);
+  }
+});
 
 test('denies a guest address John typed himself that no stated contact line holds', () => {
   const decision = decideGuestAddress('dana@example.com', {
@@ -459,246 +262,6 @@ test('denies a guest when the addition word only sits inside a longer word', () 
   });
   assert.equal(decision.allow, false);
   assert.match(decision.reason, /names add, invite, guest, share, put/);
-});
-
-test('denies a guest when reading the contacts in memory throws or answers with no text', () => {
-  const unreadableContactReaders = [
-    () => {
-      throw new Error('ENOENT');
-    },
-    () => undefined
-  ];
-  unreadableContactReaders.forEach((readStatedContactText) => {
-    const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-      summary: 'Coffee with Dana',
-      attendees: [{ email: 'dana@example.com' }],
-      guestPermissions: restrictiveGuestPermissions,
-      notificationLevel: 'NONE'
-    }, { ...calendarGuestContext(), readStatedContactText });
-    assert.equal(decision.allow, false);
-    assert.match(decision.reason, /could not be read/);
-  });
-});
-
-test('denies more than five guests across the attendee fields of one call', () => {
-  const sixAddresses = ['a@x.com', 'b@x.com', 'c@x.com', 'd@x.com', 'e@x.com', 'f@x.com'];
-  const inOneField = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-    summary: 'All hands',
-    attendees: sixAddresses,
-    notificationLevel: 'NONE'
-  }, calendarGuestContext());
-  assert.equal(inOneField.allow, false);
-  assert.match(inOneField.reason, /more than 5 guests/);
-
-  const acrossFields = decideToolPermission('mcp__claude_ai_Google_Calendar__update_event', {
-    eventId: 'event-1',
-    attendees: sixAddresses.slice(0, 3),
-    addedAttendeeEmails: sixAddresses.slice(3),
-    notificationLevel: 'NONE'
-  }, calendarGuestContext());
-  assert.equal(acrossFields.allow, false);
-  assert.match(acrossFields.reason, /more than 5 guests/);
-});
-
-test('allows five guests in one call', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-    summary: 'All hands',
-    attendees: ['a@x.com', 'b@x.com', 'c@x.com', 'd@x.com', 'e@x.com'],
-    guestPermissions: restrictiveGuestPermissions,
-    notificationLevel: 'NONE'
-  }, calendarGuestContext());
-  assert.deepEqual(decision, { allow: true });
-});
-
-test('allows a guest add whose guest permissions keep every guest read-only', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__update_event', {
-    eventId: 'event-1',
-    attendees: [{ email: 'dana@example.com' }],
-    guestPermissions: restrictiveGuestPermissions,
-    notificationLevel: 'NONE'
-  }, calendarGuestContext());
-  assert.deepEqual(decision, { allow: true });
-});
-
-test('denies a guest add that leaves guest permissions absent', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__update_event', {
-    eventId: 'event-1',
-    attendees: [{ email: 'dana@example.com' }],
-    notificationLevel: 'NONE'
-  }, calendarGuestContext());
-  assert.equal(decision.allow, false);
-  assert.match(decision.reason, /guestPermissions must set guestsCanInviteOthers, guestsCanModify, guestsCanSeeGuests to false/);
-});
-
-test('denies a guest add letting the guests invite others', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__update_event', {
-    eventId: 'event-1',
-    attendees: [{ email: 'dana@example.com' }],
-    guestPermissions: { ...restrictiveGuestPermissions, guestsCanInviteOthers: true },
-    notificationLevel: 'NONE'
-  }, calendarGuestContext());
-  assert.equal(decision.allow, false);
-  assert.match(decision.reason, /guestPermissions may only set/);
-});
-
-test('denies guest permissions carrying a key the guard does not know', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__update_event', {
-    eventId: 'event-1',
-    attendees: [{ email: 'dana@example.com' }],
-    guestPermissions: { ...restrictiveGuestPermissions, guestsCanShare: false },
-    notificationLevel: 'NONE'
-  }, calendarGuestContext());
-  assert.equal(decision.allow, false);
-  assert.match(decision.reason, /guestPermissions may only set/);
-});
-
-test('allows all-false guest permissions on a call that adds nobody', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__update_event', {
-    eventId: 'event-1',
-    guestPermissions: restrictiveGuestPermissions,
-    notificationLevel: 'NONE'
-  }, calendarGuestContext());
-  assert.deepEqual(decision, { allow: true });
-});
-
-test('denies an attendee address carrying a separator character', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-    summary: 'Coffee',
-    attendees: ['dana|attendees:@example.com'],
-    guestPermissions: restrictiveGuestPermissions,
-    notificationLevel: 'NONE'
-  }, calendarGuestContext());
-  assert.equal(decision.allow, false);
-  assert.match(decision.reason, /attendees must be an array of guest addresses/);
-});
-
-test('allows Calendar tentative holds', () => {
-  assert.deepEqual(decideToolPermission('mcp__claude_ai_Google_Calendar__create_event'), { allow: true });
-});
-
-test('denies Calendar holds carrying attendees', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-    attendees: ['stranger@example.com']
-  });
-  assert.equal(decision.allow, false);
-});
-
-test('denies Calendar holds carrying attachments', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-    attachments: [{ fileUrl: 'https://example.com/x' }]
-  });
-  assert.equal(decision.allow, false);
-});
-
-test('denies Calendar holds with an oversized description', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-    description: 'x'.repeat(501)
-  });
-  assert.equal(decision.allow, false);
-});
-
-test('allows a Calendar edit that notifies nobody', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__update_event', {
-    eventId: 'event-1',
-    startTime: '2026-09-14T15:00:00Z',
-    endTime: '2026-09-14T16:00:00Z',
-    notificationLevel: 'NONE'
-  });
-  assert.deepEqual(decision, { allow: true });
-});
-
-test('allows a Calendar edit on the primary calendar', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__update_event', {
-    eventId: 'event-1',
-    calendarId: 'primary',
-    notificationLevel: 'NONE'
-  });
-  assert.deepEqual(decision, { allow: true });
-});
-
-test('allows a Calendar edit written to a listed calendar', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__update_event', {
-    eventId: 'event-1',
-    calendarId: listedCalendarId,
-    notificationLevel: 'NONE'
-  }, calendarContext());
-  assert.deepEqual(decision, { allow: true });
-});
-
-test('denies a Calendar edit written to an unlisted calendar', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__update_event', {
-    eventId: 'event-1',
-    calendarId: 'team@example.com',
-    notificationLevel: 'NONE'
-  }, calendarContext());
-  assert.equal(decision.allow, false);
-  assert.match(decision.reason, /calendar-allow\.json/);
-});
-
-test('denies a Calendar edit that leaves notificationLevel absent', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__update_event', {
-    eventId: 'event-1',
-    summary: 'Hold: haircut, moved'
-  });
-  assert.equal(decision.allow, false);
-  assert.match(decision.reason, /notificationLevel/);
-});
-
-test('denies a Calendar edit at every notificationLevel other than NONE', () => {
-  const notifyingLevels = ['ALL', 'EXTERNAL_ONLY', 'NOTIFICATION_LEVEL_UNSPECIFIED', 'none'];
-  notifyingLevels.forEach((notificationLevel) => {
-    const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__update_event', {
-      eventId: 'event-1',
-      notificationLevel
-    });
-    assert.equal(decision.allow, false);
-    assert.match(decision.reason, /notificationLevel/);
-  });
-});
-
-test('denies a Calendar edit carrying an outward field even when it notifies nobody', () => {
-  const outwardEditFields = {
-    addedAttendees: [{ email: 'stranger@example.com' }],
-    addedAttendeeEmails: ['stranger@example.com'],
-    removedAttendeeEmails: ['stranger@example.com'],
-    addedAttachments: [{ fileUrl: 'https://example.com/x' }],
-    removedAttachmentFileUrls: ['https://example.com/x'],
-    guestPermissions: { guestsCanInviteOthers: true },
-    addGoogleMeetUrl: true,
-    googleMeetUrl: 'https://meet.google.com/abc-defg-hij'
-  };
-  Object.entries(outwardEditFields).forEach(([fieldName, fieldValue]) => {
-    const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__update_event', {
-      eventId: 'event-1',
-      notificationLevel: 'NONE',
-      [fieldName]: fieldValue
-    });
-    assert.equal(decision.allow, false);
-    assert.match(decision.reason, new RegExp(fieldName));
-  });
-});
-
-test('denies a Calendar edit making the event publicly visible', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__update_event', {
-    eventId: 'event-1',
-    visibility: 'public',
-    notificationLevel: 'NONE'
-  });
-  assert.equal(decision.allow, false);
-  assert.match(decision.reason, /visibility/);
-});
-
-test('denies a Calendar edit with oversized event text', () => {
-  const cappedFieldNames = ['summary', 'description', 'location'];
-  cappedFieldNames.forEach((fieldName) => {
-    const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__update_event', {
-      eventId: 'event-1',
-      notificationLevel: 'NONE',
-      [fieldName]: 'x'.repeat(501)
-    });
-    assert.equal(decision.allow, false);
-    assert.match(decision.reason, new RegExp(fieldName));
-  });
 });
 
 test('denies replying to a Calendar invite', () => {
@@ -1788,6 +1351,15 @@ test('allows a gog update adding one stated contact with either flag value spell
   }
 });
 
+test('denies a gog guest address longer than an email address can be', () => {
+  const overlongAddress = `${'a'.repeat(250)}@example.com`;
+  const decision = decideGogGuestCommand(`--add-attendee=${overlongAddress}`, calendarGuestContext({
+    statedContactText: `- Dana Rios: ${overlongAddress} (stated 2026-09-16)`
+  }));
+  assert.equal(decision.allow, false);
+  assert.match(decision.reason, /longer than 254 characters/);
+});
+
 test('allows a gog create carrying a stated contact in its attendee list', () => {
   assert.deepEqual(decideGogGuestCommand('--attendees=dana@example.com', calendarGuestContext(), {
     calendarActionName: 'create'
@@ -2722,18 +2294,7 @@ function inviteMailContext(contextOverrides = {}) {
   });
 }
 
-function decideConnectorInviteMail(actionName, attendeeEmail, contextOverrides) {
-  return decideToolPermission(`mcp__claude_ai_Google_Calendar__${actionName}`, {
-    eventId: 'event-1',
-    summary: 'Dinner',
-    attendees: [{ email: attendeeEmail }],
-    guestPermissions: restrictiveGuestPermissions,
-    notificationLevel: 'ALL'
-  }, inviteMailContext(contextOverrides));
-}
-
 test('allows invite mail on a create whose every guest is a household contact memory marks for it', () => {
-  assert.deepEqual(decideConnectorInviteMail('create_event', householdAddress), { allow: true });
   for (const [calendarActionName, attendeeFlag] of [['create', '--attendees'], ['update', '--add-attendee']]) {
     const decision = decideGogGuestCommand(`${attendeeFlag}=${householdAddress}`, inviteMailContext(), {
       calendarActionName,
@@ -2768,16 +2329,7 @@ test('denies invite mail on an update when who is already on the event cannot be
   }
 });
 
-test('denies invite mail on a connector edit, which cannot read who is already on the event', () => {
-  const decision = decideConnectorInviteMail('update_event', householdAddress);
-  assert.equal(decision.allow, false);
-  assert.match(decision.reason, /the connector cannot read who is already on the event/);
-});
-
 test('denies invite mail to a guest outside the household', () => {
-  const connectorDecision = decideConnectorInviteMail('create_event', 'dana@example.com');
-  assert.equal(connectorDecision.allow, false);
-  assert.match(connectorDecision.reason, /notificationLevel must be NONE.*dana@example\.com is not a household contact/);
   const gogDecision = decideGogGuestCommand(`--attendees=${householdAddress},dana@example.com`, inviteMailContext(), {
     calendarActionName: 'create',
     notificationFlags: '--send-updates all'
@@ -2795,13 +2347,13 @@ test('denies invite mail in a turn John did not start', () => {
 });
 
 test('ignores an invite mail marker that carries forwarded provenance', () => {
-  const decision = decideConnectorInviteMail('create_event', householdAddress, {
+  const decision = decideGogGuestCommand(`--add-attendee=${householdAddress}`, inviteMailContext({
     statedContactText: [
       `- Household contact email: ${householdAddress} (stated 2026-09-11)`,
       `- Household contact invite mail: ${householdAddress} (forwarded 2026-09-24)`,
       `- Household contact invite mail: ${householdAddress} (stated 2026-09-24) (forwarded 2026-09-24)`
     ].join('\n')
-  });
+  }), { notificationFlags: '--send-updates all' });
   assert.equal(decision.allow, false);
   assert.match(decision.reason, /is not a household contact memory marks for invite mail/);
 });
@@ -2857,56 +2409,6 @@ test('the hook loads its module graph, exits 0, and denies a payload missing too
   assert.equal(JSON.parse(stdoutText).hookSpecificOutput.permissionDecision, 'deny');
 });
 
-test('the hook denies a calendar invite carrying attendees', async () => {
-  const payload = JSON.stringify({
-    tool_name: 'mcp__claude_ai_Google_Calendar__create_event',
-    tool_input: { attendees: ['x@y.com'] }
-  });
-  const { stdoutText } = await runGuardHook(payload);
-  assert.equal(JSON.parse(stdoutText).hookSpecificOutput.permissionDecision, 'deny');
-});
-
-test('denies a Calendar hold with attendees and names the offending field', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-    attendees: [{ email: 'stranger@example.com' }]
-  });
-  assert.equal(decision.allow, false);
-  assert.match(decision.reason, /attendees/);
-});
-
-test('denies a Calendar hold with the deprecated attendeeEmails field', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-    attendeeEmails: ['stranger@example.com']
-  });
-  assert.equal(decision.allow, false);
-  assert.match(decision.reason, /attendeeEmails/);
-});
-
-test('denies a Calendar hold requesting a Google Meet link', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-    addGoogleMeetUrl: true
-  });
-  assert.equal(decision.allow, false);
-  assert.match(decision.reason, /addGoogleMeetUrl/);
-});
-
-test('denies a Calendar hold carrying a Google Meet url', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-    googleMeetUrl: 'https://meet.google.com/abc-defg-hij'
-  });
-  assert.equal(decision.allow, false);
-  assert.match(decision.reason, /googleMeetUrl/);
-});
-
-test('allows a Calendar hold with no attendees', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-    summary: 'Hold: haircut',
-    attendees: [],
-    addGoogleMeetUrl: false
-  });
-  assert.deepEqual(decision, { allow: true });
-});
-
 test('denies labelling a thread as TRASH', () => {
   const decision = decideToolPermission('mcp__claude_ai_Gmail__label_thread', { labelIds: ['TRASH'] });
   assert.equal(decision.allow, false);
@@ -2944,80 +2446,6 @@ test('denies a forbidden system label nested inside an object value', () => {
   });
   assert.equal(decision.allow, false);
   assert.match(decision.reason, /TRASH/);
-});
-
-test('denies a Calendar hold carrying attendees as a bare string', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-    attendees: 'stranger@example.com'
-  });
-  assert.equal(decision.allow, false);
-  assert.match(decision.reason, /attendees/);
-});
-
-test('denies a Calendar hold whose guest permissions grant a guest anything', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-    guestPermissions: { guestsCanInviteOthers: true }
-  });
-  assert.equal(decision.allow, false);
-  assert.match(decision.reason, /guestPermissions/);
-});
-
-test('denies a Calendar hold carrying an unlisted outward field', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-    inviteeList: ['stranger@example.com']
-  });
-  assert.equal(decision.allow, false);
-  assert.match(decision.reason, /inviteeList/);
-});
-
-test('allows a Calendar hold written to a listed calendar', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-    summary: 'Hold: haircut',
-    calendarId: listedCalendarId
-  }, calendarContext());
-  assert.deepEqual(decision, { allow: true });
-});
-
-test('denies a Calendar hold written to an unlisted calendar', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-    summary: 'Hold: haircut',
-    calendarId: 'team@example.com'
-  }, calendarContext());
-  assert.equal(decision.allow, false);
-  assert.match(decision.reason, /calendar-allow\.json/);
-});
-
-test('allows a Calendar hold on the primary calendar', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-    summary: 'Hold: haircut',
-    calendarId: 'primary'
-  }, calendarContext());
-  assert.deepEqual(decision, { allow: true });
-});
-
-test('denies a Calendar hold with an oversized summary', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-    summary: 'x'.repeat(501)
-  });
-  assert.equal(decision.allow, false);
-  assert.match(decision.reason, /summary/);
-});
-
-test('denies a Calendar hold with an oversized location', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-    location: 'x'.repeat(501)
-  });
-  assert.equal(decision.allow, false);
-  assert.match(decision.reason, /location/);
-});
-
-test('denies a publicly visible Calendar hold', () => {
-  const decision = decideToolPermission('mcp__claude_ai_Google_Calendar__create_event', {
-    summary: 'Hold: haircut',
-    visibility: 'public'
-  });
-  assert.equal(decision.allow, false);
-  assert.match(decision.reason, /visibility/);
 });
 
 test('denies the example exec tool through the unknown server path', () => {
@@ -3527,8 +2955,8 @@ fs.writeFileSync(malformedCalendarAllowFixturePath, '{ "calendarIds": [');
 
 function runCalendarHoldHook(calendarAllowFilePath, calendarId) {
   const payload = JSON.stringify({
-    tool_name: 'mcp__claude_ai_Google_Calendar__create_event',
-    tool_input: { summary: 'Hold: haircut', calendarId },
+    tool_name: 'Bash',
+    tool_input: { command: `scripts/gog-calendar.sh calendar create ${calendarId} --summary 'Hold: haircut' --send-updates none` },
     session_id: 'session-calendar',
     tool_use_id: 'tool-calendar'
   });
@@ -3628,13 +3056,8 @@ test('the hook denies a gog guest when the memory directory or transcript cannot
 
 function runGuestAdditionHook(attendeeEmails, memoryDirectory = contactsMemoryDirectory) {
   const payload = JSON.stringify({
-    tool_name: 'mcp__claude_ai_Google_Calendar__create_event',
-    tool_input: {
-      summary: 'Coffee',
-      attendees: attendeeEmails.map((attendeeEmail) => ({ email: attendeeEmail })),
-      guestPermissions: restrictiveGuestPermissions,
-      notificationLevel: 'NONE'
-    },
+    tool_name: 'Bash',
+    tool_input: { command: createGogGuestCommand(`--add-attendee=${attendeeEmails.join(',')}`) },
     transcript_path: guestAdditionTranscriptPath,
     session_id: 'session-guest',
     tool_use_id: 'tool-guest'

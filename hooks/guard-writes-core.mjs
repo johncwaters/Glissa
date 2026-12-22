@@ -79,9 +79,7 @@ const gmailLabelTools = new Set([
 const writableSystemLabelIds = new Set(['UNREAD', 'STARRED', 'IMPORTANT', 'INBOX']);
 const systemLabelIdPattern = /^[A-Z][A-Z0-9_]*$/;
 
-const calendarAllowedTools = new Set([
-  'create_event',
-  'update_event',
+const calendarReadTools = new Set([
   'get_event',
   'list_calendars',
   'list_events',
@@ -89,18 +87,9 @@ const calendarAllowedTools = new Set([
   'suggest_time'
 ]);
 
-const gatedAttendeeEventFields = new Set([
-  'attendees',
-  'attendeeEmails',
-  'addedAttendees',
-  'addedAttendeeEmails'
-]);
-
-const allowedAttendeeEntryKeys = new Set(['email']);
 const attendeeEmailPattern = /^[^\s@|:]+@[^\s@|:]+$/;
 const maxAttendeeEmailLength = 254;
 const maxGatedAttendeeCount = 5;
-const eventEditActionName = 'update_event';
 
 const addressTokenDelimiterPattern = /[\s<>(),;"]+/;
 const addressTokenTrailingPunctuationPattern = /[.!?]+$/;
@@ -176,26 +165,9 @@ const intentWordAbsent = 'absent';
 const intentWordAsked = 'asked';
 const intentWordNegated = 'negated';
 
-const guestPermissionsFieldName = 'guestPermissions';
-const restrictiveGuestPermissionNames = ['guestsCanInviteOthers', 'guestsCanModify', 'guestsCanSeeGuests'];
-
-const outwardEventFields = [
-  ['removedAttendeeEmails', 'would notify removed attendees'],
-  ['addGoogleMeetUrl', 'would create a shared meeting link'],
-  ['googleMeetUrl', 'would attach a shared meeting link'],
-  ['attachments', 'would share files'],
-  ['addedAttachments', 'would share files'],
-  ['removedAttachmentFileUrls', 'would change shared files']
-];
-
-const outwardEventFieldNameFragments = ['attendee', 'guest', 'invit', 'attach'];
-
-const cappedEventTextFields = ['summary', 'description', 'location'];
 const maxEventTextLength = 500;
 const primaryCalendarId = 'primary';
 const forbiddenEventVisibility = 'public';
-const silentNotificationLevel = 'NONE';
-const everyGuestNotificationLevel = 'ALL';
 
 const slackAllowedTools = new Set([
   'authenticate',
@@ -578,76 +550,6 @@ function decideGmail(actionName, toolName, toolInput) {
   return denyWithReason(`Write policy denies ${toolName}: label id ${forbiddenLabelId} is not writable.`);
 }
 
-function hasOutwardFieldNameFragment(fieldName) {
-  if (gatedAttendeeEventFields.has(fieldName)) return false;
-  if (fieldName === guestPermissionsFieldName) return false;
-  const loweredFieldName = fieldName.toLowerCase();
-  return outwardEventFieldNameFragments.some((fragment) => loweredFieldName.includes(fragment));
-}
-
-function findOutwardEventField(eventFields) {
-  const namedOutwardField = outwardEventFields.find(([fieldName]) => isFieldPopulated(eventFields[fieldName]));
-  if (namedOutwardField) return namedOutwardField;
-  const fragmentFieldName = Object.keys(eventFields).find(
-    (fieldName) => hasOutwardFieldNameFragment(fieldName) && isFieldPopulated(eventFields[fieldName])
-  );
-  if (fragmentFieldName === undefined) return undefined;
-  return [fragmentFieldName, 'would reach other people'];
-}
-
-function findPopulatedAttendeeEventFields(eventFields) {
-  return Object.keys(eventFields).filter(
-    (fieldName) => gatedAttendeeEventFields.has(fieldName) && isFieldPopulated(eventFields[fieldName])
-  );
-}
-
-function readAttendeeEntryEmail(attendeeEntry) {
-  if (typeof attendeeEntry === 'string') return attendeeEntry;
-  if (!attendeeEntry || typeof attendeeEntry !== 'object' || Array.isArray(attendeeEntry)) return '';
-  if (!Object.keys(attendeeEntry).every((entryKey) => allowedAttendeeEntryKeys.has(entryKey))) return '';
-  if (typeof attendeeEntry.email !== 'string') return '';
-  return attendeeEntry.email;
-}
-
-function isReadableAttendeeEntry(attendeeEntry) {
-  const attendeeEmail = readAttendeeEntryEmail(attendeeEntry);
-  if (attendeeEmail.length > maxAttendeeEmailLength) return false;
-  return attendeeEmailPattern.test(attendeeEmail);
-}
-
-function findUnreadableAttendeeFieldName(attendeeFieldNames, eventFields) {
-  return attendeeFieldNames.find((fieldName) => {
-    const attendeeValue = eventFields[fieldName];
-    if (!Array.isArray(attendeeValue)) return true;
-    return !attendeeValue.every(isReadableAttendeeEntry);
-  });
-}
-
-function countAttendees(attendeeFieldNames, eventFields) {
-  return attendeeFieldNames.reduce((runningCount, fieldName) => runningCount + eventFields[fieldName].length, 0);
-}
-
-function isRestrictiveGuestPermissions(guestPermissions) {
-  if (!guestPermissions || typeof guestPermissions !== 'object' || Array.isArray(guestPermissions)) return false;
-  return Object.entries(guestPermissions).every(
-    ([permissionName, permissionValue]) =>
-      restrictiveGuestPermissionNames.includes(permissionName) && permissionValue === false
-  );
-}
-
-function keepsEveryGuestRestricted(guestPermissions) {
-  if (!isRestrictiveGuestPermissions(guestPermissions)) return false;
-  return restrictiveGuestPermissionNames.every((permissionName) => guestPermissions[permissionName] === false);
-}
-
-function decideGuestPermissions(toolName, eventFields) {
-  if (!(guestPermissionsFieldName in eventFields)) return { allow: true };
-  if (isRestrictiveGuestPermissions(eventFields[guestPermissionsFieldName])) return { allow: true };
-  return denyWithReason(
-    `Write policy denies ${toolName}: guestPermissions may only set ${restrictiveGuestPermissionNames.join(', ')} to false.`
-  );
-}
-
 function collectWrittenAddresses(searchableText) {
   return searchableText
     .split(addressTokenDelimiterPattern)
@@ -657,10 +559,6 @@ function collectWrittenAddresses(searchableText) {
 
 function isAddressWrittenIn(searchableText, attendeeEmail) {
   return collectWrittenAddresses(searchableText).includes(attendeeEmail.toLowerCase());
-}
-
-function collectAttendeeAddresses(attendeeFieldNames, eventFields) {
-  return attendeeFieldNames.flatMap((fieldName) => eventFields[fieldName].map(readAttendeeEntryEmail));
 }
 
 function readOperatorTextOrEmpty(readOperatorText, transcriptPath) {
@@ -680,19 +578,19 @@ function readStatedContactTextOrNull(context) {
   }
 }
 
-function decideAttendeeAddressesKnown(toolName, changedFieldNames, attendeeFieldNames, eventFields, context) {
+function decideAttendeeAddressesKnown(toolName, attendeeFlagName, attendeeEmails, context) {
   if (typeof context.readStatedContactText !== 'function') {
     return denyWithReason(
-      `Write policy denies ${toolName}: ${changedFieldNames} adds a guest and the guard cannot read the contacts memory holds.`
+      `Write policy denies ${toolName}: --${attendeeFlagName} adds a guest and the guard cannot read the contacts memory holds.`
     );
   }
   const statedContactText = readStatedContactTextOrNull(context);
   if (statedContactText === null) {
     return denyWithReason(
-      `Write policy denies ${toolName}: ${changedFieldNames} adds a guest and the contacts memory holds could not be read.`
+      `Write policy denies ${toolName}: --${attendeeFlagName} adds a guest and the contacts memory holds could not be read.`
     );
   }
-  const unstatedAddress = collectAttendeeAddresses(attendeeFieldNames, eventFields).find(
+  const unstatedAddress = attendeeEmails.find(
     (attendeeEmail) => !isAddressWrittenIn(statedContactText, attendeeEmail)
   );
   if (unstatedAddress === undefined) return { allow: true };
@@ -755,20 +653,20 @@ function proposesAddingEveryAttendee(proposalText, attendeeAddresses, context) {
   );
 }
 
-function decideGuestAdditionAsked(toolName, changedFieldNames, attendeeAddresses, context) {
+function decideGuestAdditionAsked(toolName, attendeeFlagName, attendeeEmails, context) {
   if (typeof context.readOperatorExchangeText !== 'function') {
     return denyWithReason(
-      `Write policy denies ${toolName}: ${changedFieldNames} adds a guest and the guard cannot read what the operator asked for.`
+      `Write policy denies ${toolName}: --${attendeeFlagName} adds a guest and the guard cannot read what the operator asked for.`
     );
   }
   const exchangeText = readOperatorTextOrEmpty(context.readOperatorExchangeText, context.transcriptPath);
   if (guestAdditionIntentWordPattern.test(exchangeText)) return { allow: true };
   const affirmsAnAdditionProposal = affirmsTheLastProposal(context, (proposalText) =>
-    proposesAddingEveryAttendee(proposalText, attendeeAddresses, context)
+    proposesAddingEveryAttendee(proposalText, attendeeEmails, context)
   );
   if (affirmsAnAdditionProposal) return { allow: true };
   return denyWithReason(
-    `Write policy denies ${toolName}: ${changedFieldNames} adds a guest, no message in this exchange names ${guestAdditionIntentWords.join(', ')}, and the operator's newest message is not a yes to a proposal naming that guest.`
+    `Write policy denies ${toolName}: --${attendeeFlagName} adds a guest, no message in this exchange names ${guestAdditionIntentWords.join(', ')}, and the operator's newest message is not a yes to a proposal naming that guest.`
   );
 }
 
@@ -933,66 +831,27 @@ function decideInviteMail(toolName, silentOnlyReason, addedAttendeeAddresses, re
   );
 }
 
-function decideConnectorNotificationLevel(toolName, eventFields, attendeeAddresses, context, silentOnlyReason) {
-  if (eventFields.notificationLevel === silentNotificationLevel) return { allow: true };
-  if (eventFields.notificationLevel !== everyGuestNotificationLevel) {
-    return denyWithReason(`Write policy denies ${toolName}: ${silentOnlyReason}.`);
-  }
-  if (splitToolName(toolName).actionName === eventEditActionName) {
+function decideAttendeeChange(toolName, attendeeFlagName, attendeeEmails, context) {
+  const overlongAddress = attendeeEmails.find((attendeeEmail) => attendeeEmail.length > maxAttendeeEmailLength);
+  if (overlongAddress !== undefined) {
     return denyWithReason(
-      `Write policy denies ${toolName}: ${silentOnlyReason}, because the connector cannot read who is already on the event.`
+      `Write policy denies ${toolName}: a --${attendeeFlagName} address is longer than ${maxAttendeeEmailLength} characters.`
     );
   }
-  return decideInviteMail(toolName, silentOnlyReason, attendeeAddresses, noAttendeesBeforeACreate, context);
-}
-
-function decideAttendeeChange(toolName, attendeeFieldNames, eventFields, context) {
-  const changedFieldNames = attendeeFieldNames.join(', ');
-  const unreadableFieldName = findUnreadableAttendeeFieldName(attendeeFieldNames, eventFields);
-  if (unreadableFieldName !== undefined) {
+  if (attendeeEmails.length > maxGatedAttendeeCount) {
     return denyWithReason(
-      `Write policy denies ${toolName}: ${unreadableFieldName} must be an array of guest addresses the guard can read.`
-    );
-  }
-  if (countAttendees(attendeeFieldNames, eventFields) > maxGatedAttendeeCount) {
-    return denyWithReason(
-      `Write policy denies ${toolName}: ${changedFieldNames} adds more than ${maxGatedAttendeeCount} guests in one call.`
-    );
-  }
-  const notificationDecision = decideConnectorNotificationLevel(
-    toolName,
-    eventFields,
-    collectAttendeeAddresses(attendeeFieldNames, eventFields),
-    context,
-    `${changedFieldNames} adds a guest, so notificationLevel must be ${silentNotificationLevel}`
-  );
-  if (!notificationDecision.allow) return notificationDecision;
-  if (!keepsEveryGuestRestricted(eventFields[guestPermissionsFieldName])) {
-    return denyWithReason(
-      `Write policy denies ${toolName}: ${changedFieldNames} adds a guest, so guestPermissions must set ${restrictiveGuestPermissionNames.join(', ')} to false and keep those guests restricted.`
+      `Write policy denies ${toolName}: --${attendeeFlagName} adds more than ${maxGatedAttendeeCount} guests in one call.`
     );
   }
   const operatorTurnDecision = decideOperatorStartedTurn(
     context,
-    `Write policy denies ${toolName}: ${changedFieldNames} adds a guest and the guard cannot tell who started this turn.`,
-    `Write policy denies ${toolName}: ${changedFieldNames} adds a guest, and only a turn the operator started adds one.`
+    `Write policy denies ${toolName}: --${attendeeFlagName} adds a guest and the guard cannot tell who started this turn.`,
+    `Write policy denies ${toolName}: --${attendeeFlagName} adds a guest, and only a turn the operator started adds one.`
   );
   if (!operatorTurnDecision.allow) return operatorTurnDecision;
-  const additionAskedDecision = decideGuestAdditionAsked(
-    toolName,
-    changedFieldNames,
-    collectAttendeeAddresses(attendeeFieldNames, eventFields),
-    context
-  );
+  const additionAskedDecision = decideGuestAdditionAsked(toolName, attendeeFlagName, attendeeEmails, context);
   if (!additionAskedDecision.allow) return additionAskedDecision;
-  return decideAttendeeAddressesKnown(toolName, changedFieldNames, attendeeFieldNames, eventFields, context);
-}
-
-function findOversizedEventTextField(eventFields) {
-  return cappedEventTextFields.find(
-    (fieldName) =>
-      typeof eventFields[fieldName] === 'string' && eventFields[fieldName].length > maxEventTextLength
-  );
+  return decideAttendeeAddressesKnown(toolName, attendeeFlagName, attendeeEmails, context);
 }
 
 function decideCalendarIdAllowed(toolName, calendarId, allowedCalendarIds) {
@@ -1003,67 +862,16 @@ function decideCalendarIdAllowed(toolName, calendarId, allowedCalendarIds) {
   );
 }
 
-function decideCalendarTarget(toolName, eventFields, allowedCalendarIds) {
-  if (!('calendarId' in eventFields)) return { allow: true };
-  return decideCalendarIdAllowed(toolName, eventFields.calendarId, allowedCalendarIds);
-}
-
 function readAllowedCalendarIds(context) {
   if (context.allowedCalendarIds instanceof Set) return context.allowedCalendarIds;
   return new Set();
 }
 
-function decideCalendarEventWrite(toolName, toolInput, allowedCalendarIds, context) {
-  const eventFields = asFieldMap(toolInput);
-  const targetDecision = decideCalendarTarget(toolName, eventFields, allowedCalendarIds);
-  if (!targetDecision.allow) return targetDecision;
-  const outwardField = findOutwardEventField(eventFields);
-  if (outwardField) {
-    const [fieldName, outwardEffect] = outwardField;
-    return denyWithReason(`Write policy denies ${toolName}: ${fieldName} ${outwardEffect}.`);
-  }
-  const guestPermissionsDecision = decideGuestPermissions(toolName, eventFields);
-  if (!guestPermissionsDecision.allow) return guestPermissionsDecision;
-  const attendeeFieldNames = findPopulatedAttendeeEventFields(eventFields);
-  if (attendeeFieldNames.length > 0) {
-    const attendeeDecision = decideAttendeeChange(toolName, attendeeFieldNames, eventFields, context);
-    if (!attendeeDecision.allow) return attendeeDecision;
-  }
-  const eventVisibility = eventFields.visibility;
-  if (typeof eventVisibility === 'string' && eventVisibility.toLowerCase() === forbiddenEventVisibility) {
-    return denyWithReason(`Write policy denies ${toolName}: visibility ${forbiddenEventVisibility} exposes the hold.`);
-  }
-  const oversizedFieldName = findOversizedEventTextField(eventFields);
-  if (oversizedFieldName !== undefined) {
-    return denyWithReason(
-      `Write policy denies ${toolName}: ${oversizedFieldName} is longer than ${maxEventTextLength} characters.`
-    );
-  }
-  return { allow: true };
-}
-
-function decideCalendarEdit(toolName, toolInput, allowedCalendarIds, context) {
-  const eventWriteDecision = decideCalendarEventWrite(toolName, toolInput, allowedCalendarIds, context);
-  if (!eventWriteDecision.allow) return eventWriteDecision;
-  return decideConnectorNotificationLevel(
-    toolName,
-    asFieldMap(toolInput),
-    [],
-    context,
-    `notificationLevel must be ${silentNotificationLevel} so the edit mails nobody`
+function decideCalendar(actionName, toolName) {
+  if (calendarReadTools.has(actionName)) return { allow: true };
+  return denyWithReason(
+    `Write policy denies ${toolName}: the connector only reads the calendar, so write events with ${gogCalendarWrapperPath}.`
   );
-}
-
-function decideCalendar(actionName, toolName, toolInput, context = {}) {
-  if (!calendarAllowedTools.has(actionName)) return deny(toolName);
-  const allowedCalendarIds = readAllowedCalendarIds(context);
-  if (actionName === 'create_event') {
-    return decideCalendarEventWrite(toolName, toolInput, allowedCalendarIds, context);
-  }
-  if (actionName === eventEditActionName) {
-    return decideCalendarEdit(toolName, toolInput, allowedCalendarIds, context);
-  }
-  return { allow: true };
 }
 
 function decideAllowedTool(allowedTools, actionName, toolName) {
@@ -1987,12 +1795,7 @@ function decideGogAttendeeChange(toolName, calendarActionName, flagValuesByName,
   }
   const sendUpdatesDecision = decideGogSendUpdates(toolName, flagValuesByName, decideGogInviteMail);
   if (!sendUpdatesDecision.allow) return sendUpdatesDecision;
-  const attendeeFieldName = `--${acceptedFlagName}`;
-  return decideAttendeeChange(toolName, [attendeeFieldName], {
-    [attendeeFieldName]: attendeeEmails,
-    notificationLevel: silentNotificationLevel,
-    guestPermissions: Object.fromEntries(restrictiveGuestPermissionNames.map((permissionName) => [permissionName, false]))
-  }, context);
+  return decideAttendeeChange(toolName, acceptedFlagName, attendeeEmails, context);
 }
 
 function decideGogOrdinaryEventType(toolName, flagValuesByName) {
