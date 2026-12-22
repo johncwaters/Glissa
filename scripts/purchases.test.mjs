@@ -64,6 +64,10 @@ const mails = [
   ...Array.from({ length: 250 }, (_, floodIndex) => createOrderMail({ day: `2026-11-1${floodIndex % 5}`, subject: `Your order ${floodIndex}`, orderId: '1', items: [], domain: 'evil.example' })),
 ]
 
+function createCharge([day, categoryName, note], chargeIndex) {
+  return { id: `charge-${chargeIndex}`, recordDate: `${day}T00:00:00.000Z`, recordType: 'expense', category: { name: categoryName }, note, accountId: 'card', amount: { currencyCode: 'USD', value: -40 } }
+}
+
 function createFakeWallet(records) {
   return async () => async (toolName) => ({ get_client_profile: { syncState: 'complete' }, get_accounts: { accounts: [], total: 0 }, get_records: { records } })[toolName]
 }
@@ -112,5 +116,20 @@ test('a mail failure keeps the Wallet read and leaves the unread stretch for the
     environment.GLISSA_MAIL_SEARCH_COMMAND = workingMailCommand
     await run(['sync'])
     assert.match(await run(['report']), /order mail read through: personal 2025-11-30/)
+  })
+})
+
+test('store orders with no charge in Wallet are reported by count and total, without refunded orders, and a card payment is not taken for a charge', async () => {
+  await withPurchases(async ({ run, catchUpOnMail }) => {
+    await catchUpOnMail()
+    const records = [
+      ['2026-08-10', 'Groceries', 'Market'], ['2026-08-20', 'Shopping', 'TARGET 0042'], ['2026-11-03', 'Transfer', 'Target card payment'],
+      ['2026-09-30', 'Pets', 'Chewy.com'], ['2026-11-03', 'Pets', 'Chewy.com'], ['2026-12-04', 'Pets', 'Chewy.com'],
+    ].map(createCharge)
+    await run(['sync'], { records })
+    const report = await run(['report'])
+    assert.match(report, /Target orders with no charge in Wallet within 14 days: 2 since 2026-09-23, worth \$80\.00, not in any spending figure/)
+    assert.doesNotMatch(report, /Chewy orders with no charge/)
+    assert.match(report, /2026-11: income \$0\.00, spending \$40\.00/)
   })
 })

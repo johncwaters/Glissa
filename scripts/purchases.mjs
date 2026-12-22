@@ -1,8 +1,11 @@
 import { addDays, countDaysBetween } from '../lib/calendar-date.mjs'
-import { findMedian, formatMoney } from './money-math.mjs'
+import { classifyRecords, findMedian, formatMoney } from './money-math.mjs'
 
 export const minPurchaseDays = 3
 const averageMonthDays = 30.44
+const maxDaysUntilCharge = 14
+const maxDaysChargedBeforeMail = 2
+const chargeClasses = new Set(['spending', 'fixed'])
 
 export function toMatchText(text) {
   return ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()}`
@@ -12,10 +15,14 @@ function sumQuantity(rows) {
   return rows.reduce((total, row) => total + row.quantity, 0)
 }
 
+function findEarliestDay(rows) {
+  return rows.map(({ day }) => day).toSorted((firstDay, secondDay) => firstDay.localeCompare(secondDay))[0]
+}
+
 function listOrderPurchases(mailsOfOneOrder) {
   const boughtMails = mailsOfOneOrder.filter(({ isRefund }) => !isRefund)
   const refundedItems = mailsOfOneOrder.filter(({ isRefund }) => isRefund).flatMap(({ items }) => items)
-  const [day] = boughtMails.map((mail) => mail.day).toSorted((firstDay, secondDay) => firstDay.localeCompare(secondDay))
+  const day = findEarliestDay(boughtMails)
   const itemsByName = Map.groupBy(boughtMails.flatMap(({ mailId, items }) => items.map((item) => ({ ...item, mailId }))), ({ name }) => toMatchText(name))
   return [...itemsByName].map(([name, items]) => {
     const quantityByMail = [...Map.groupBy(items, ({ mailId }) => mailId).values()].map(sumQuantity)
@@ -38,6 +45,34 @@ function countUnmatchedRefunds(ledger) {
     if (boughtNames.size === 0) return []
     return mailsOfOneOrder.filter(({ isRefund }) => isRefund).flatMap(({ items }) => items).filter(({ name }) => !boughtNames.has(toMatchText(name)))
   }).length
+}
+
+function listChargeDays(ledger, store) {
+  const accountNameById = new Map(ledger.accounts.map(({ id, name }) => [id, name]))
+  return classifyRecords(ledger)
+    .filter((record) => record.amount < 0 && chargeClasses.has(record.class))
+    .filter(({ payee, note, accountId }) => toMatchText([payee, note, accountNameById.get(accountId)].filter(Boolean).join(' ')).includes(toMatchText(store)))
+    .map(({ day }) => day)
+}
+
+function findOrdersWithoutCharge(ledger) {
+  const oldestRecordDay = findEarliestDay(ledger.records)
+  if (!oldestRecordDay || !ledger.lastSyncedOn) return []
+  const orders = groupMailsByOrder(ledger)
+    .filter((mailsOfOneOrder) => listOrderPurchases(mailsOfOneOrder).some(({ quantity }) => quantity > 0))
+    .map((mailsOfOneOrder) => mailsOfOneOrder.filter(({ isRefund }) => !isRefund))
+    .map((boughtMails) => ({ store: boughtMails[0].store, day: findEarliestDay(boughtMails), total: boughtMails.find(({ total }) => total !== null)?.total ?? null }))
+    .filter(({ day }) => day >= oldestRecordDay && addDays(day, maxDaysUntilCharge) <= ledger.lastSyncedOn)
+  const chargeDaysByStore = new Map([...new Set(orders.map(({ store }) => store))].map((store) => [store, listChargeDays(ledger, store)]))
+  return orders.filter(({ store, day }) => !chargeDaysByStore.get(store).some((chargeDay) => chargeDay >= addDays(day, -maxDaysChargedBeforeMail) && chargeDay <= addDays(day, maxDaysUntilCharge)))
+}
+
+function describeOrdersWithoutCharge(ledger) {
+  return [...Map.groupBy(findOrdersWithoutCharge(ledger), ({ store }) => store)].map(([store, orders]) => {
+    const pricedOrders = orders.filter(({ total }) => total !== null)
+    const unpricedText = pricedOrders.length < orders.length ? ` plus ${orders.length - pricedOrders.length} with no total in the mail` : ''
+    return `${store} orders with no charge in Wallet within ${maxDaysUntilCharge} days: ${orders.length} since ${findEarliestDay(orders)}, worth ${formatMoney(pricedOrders.reduce((sum, { total }) => sum + total, 0))}${unpricedText}, not in any spending figure`
+  })
 }
 
 export function forecastStaple(staple, purchases) {
@@ -65,7 +100,7 @@ function describeStaple(staple, forecast, today) {
   return `${label}: ${nextText}, every ${forecast.daysBetween} days, ${costText}, from ${forecast.purchaseCount} purchases since ${forecast.firstDay}, last ${forecast.lastDay}`
 }
 
-export function describeStaples(ledger, today) {
+function describeForecasts(ledger, today) {
   if (ledger.staples.length === 0) return ['No staple is named.']
   const purchases = listPurchases(ledger)
   const forecasts = ledger.staples.map((staple) => forecastStaple(staple, purchases))
@@ -77,4 +112,8 @@ export function describeStaples(ledger, today) {
     ...(pricedForecasts.length > 0 ? [`${pricedForecasts.length} of ${forecasts.length} staples have a known price: about ${formatMoney(monthlyTotal)} a month`] : []),
     ...(unmatchedRefundCount > 0 ? [`Refunded items not taken back, because no item on their order has that name: ${unmatchedRefundCount}`] : []),
   ]
+}
+
+export function describeStaples(ledger, today) {
+  return [...describeForecasts(ledger, today), ...describeOrdersWithoutCharge(ledger)]
 }
