@@ -3,11 +3,13 @@ import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
+import { createTemporaryDirectoryRemovedAfterTest } from './fixture-test-helpers.mjs'
 import { simulatePayoff } from './money-math.mjs'
 import { getMoneyLedgerFilePath } from './glissa-state-directory.mjs'
 import { isMoneyMessageDue, runMoneyCommand } from './money.mjs'
 
 process.env.GLISSA_HOME_TIME_ZONE = 'America/Denver'
+process.env.GLISSA_LOG_FILE = join(createTemporaryDirectoryRemovedAfterTest('glissa-money-log-'), 'glissa.jsonl')
 
 const accountEntries = [
   { id: 'checking', name: 'Checking', accountType: 'CurrentAccount', currencyCode: 'USD', archived: false, balance: { currentBalance: 3000 }, recordStats: { recordDate: { max: '2026-12-22T00:00:00Z' } } },
@@ -46,7 +48,7 @@ function createFakeWallet(walletRecords, { listLimit = 200 } = {}) {
 
 async function withMoney(runInside) {
   const stateDirectory = await mkdtemp(join(tmpdir(), 'glissa-money-'))
-  const environment = { GLISSA_STATE_DIR: stateDirectory, GLISSA_DATA_DIR: stateDirectory, GLISSA_LOG_FILE: join(stateDirectory, 'glissa.jsonl') }
+  const environment = { GLISSA_STATE_DIR: stateDirectory, GLISSA_DATA_DIR: stateDirectory }
   const run = async (commandArguments, { input, now = new Date('2026-12-22T17:00:00Z'), walletRecords = records } = {}) => {
     const outputLines = []
     await runMoneyCommand(commandArguments, {
