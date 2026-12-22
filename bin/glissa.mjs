@@ -5,7 +5,7 @@ import { constants, homedir, tmpdir } from 'node:os'
 import { basename, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runCommandLine } from '../scripts/command-line.mjs'
-import { canonicalDirectory, resolveGlissaDataDirectory } from '../scripts/repository-path.mjs'
+import { canonicalDirectory, resolveGlissaDataDirectory } from '../lib/glissa-paths.mjs'
 
 const packageRoot = fileURLToPath(new URL('..', import.meta.url))
 

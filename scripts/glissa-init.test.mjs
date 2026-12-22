@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { withTemporaryDirectory } from './fixture-test-helpers.mjs'
 import { captureTestCommand, executeTestCommand } from './process-test-helpers.mjs'
 import { readJsonFile } from './json-file.mjs'
-import { resolveRepositoryPath } from './repository-path.mjs'
+import { resolveRepositoryPath } from '../lib/glissa-paths.mjs'
 
 const botToken = '123456:fixture-secret-token'
 
@@ -120,7 +120,7 @@ test('init pairs an installed copy, verifies accounts, seeds valid profiles, and
   await withInitFixture(async (fixture) => {
     const installedRoot = join(fixture.temporaryDirectory, 'package')
     await mkdir(installedRoot)
-    for (const directory of ['bin', 'scripts', 'prompts', 'profile-template', 'systemd']) {
+    for (const directory of ['bin', 'lib', 'scripts', 'prompts', 'profile-template', 'systemd']) {
       await cp(resolveRepositoryPath(directory), join(installedRoot, directory), { recursive: true })
     }
     await cp(resolveRepositoryPath('package.json'), join(installedRoot, 'package.json'))

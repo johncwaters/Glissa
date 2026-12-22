@@ -1,7 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { moneyCommandName } from '../scripts/dispatch-modes.mjs';
-import { getMoneyLedgerFilePath } from '../scripts/glissa-state-directory.mjs';
+import { getMoneyLedgerFilePath } from '../lib/glissa-paths.mjs';
 import { asFieldMap, decideOperatorStartedTurn, deny, denyWithReason } from './guard-decision.mjs';
 
 const walletTokenMarkers = ['wallet-headers', 'budgetbakers'];

@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { resolveGlissaStateDirectory } from '../scripts/glissa-state-directory.mjs';
+import { resolveGlissaStateDirectory } from '../lib/glissa-paths.mjs';
 import { isMainModule } from '../scripts/command-line.mjs';
 import { isPathInsideDirectory } from '../scripts/serve-results.mjs';
 import { readHookPayload } from './hook-payload.mjs';

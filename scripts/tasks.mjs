@@ -1,10 +1,10 @@
 import { randomInt } from 'node:crypto'
 import { addUsageExitCode, isMainModule, nothingToDoExitCode, parseFlags, readProcessStandardInput, runCommandLine, unreadableStateExitCode } from './command-line.mjs'
 import { readJsonFile, withJsonFileLock, writeJsonFileAtomically } from './json-file.mjs'
-import { isPlainObject, validateStringFields } from './object-fields.mjs'
+import { isPlainObject, validateStringFields } from '../lib/object-fields.mjs'
+import { resolveDataPath } from '../lib/glissa-paths.mjs'
 import { resolveOperatorTimeZone } from './operator-time-zone.mjs'
 import { getProfileDirectory } from './profile.mjs'
-import { resolveDataPath } from './repository-path.mjs'
 
 const taskKinds = new Set(['reminder', 'follow-up', 'todo', 'buy', 'hunt'])
 const taskFields = ['id', 'title', 'kind', 'status', 'due', 'source', 'notes', 'createdAt', 'updatedAt', 'notifiedAt', 'checkedInAt', 'doneAt', 'every', 'until', 'seen']

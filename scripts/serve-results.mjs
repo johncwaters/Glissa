@@ -5,7 +5,7 @@ import { basename, resolve, sep } from 'node:path'
 import { addUsageExitCode, isMainModule, runCommandLine } from './command-line.mjs'
 import { logEvent } from './log.mjs'
 import { pageStyleHash, renderMarkdownPage } from './render-markdown.mjs'
-import { resolveDataPath } from './repository-path.mjs'
+import { resolveDataPath } from '../lib/glissa-paths.mjs'
 
 const listenHost = '127.0.0.1'
 const listenPort = 3010

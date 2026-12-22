@@ -14,7 +14,7 @@ import {
 } from './serve-test-helpers.mjs'
 import { buildClaudeArguments, renderMcpServers, renderSystemPrompt } from './serve.mjs'
 import { findConfigProblems, readGlissaConfig } from './glissa-config.mjs'
-import { resolveRepositoryPath } from './repository-path.mjs'
+import { resolveRepositoryPath } from '../lib/glissa-paths.mjs'
 
 async function writeControlledClaudeShim(fixture) {
   const claudeShimPath = join(fixture.temporaryDirectory, 'controlled-claude')

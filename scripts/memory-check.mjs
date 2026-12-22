@@ -1,11 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { resolveGlissaStateDirectory } from './glissa-state-directory.mjs';
+import { resolveDataPath, resolveGlissaStateDirectory } from '../lib/glissa-paths.mjs';
 import { isCalendarDate } from './calendar-date.mjs';
 import { addUsageExitCode, isMainModule, runCommandLine } from './command-line.mjs';
 import { logEvent } from './log.mjs';
 import { contextByteCap, findContextDigestViolations, findProfileGrammarViolations, localCalendarDate } from './profile.mjs';
-import { resolveDataPath } from './repository-path.mjs';
 import { isPathInsideDirectory } from './serve-results.mjs';
 
 const memoryDirectoryEnvironmentVariable = 'GLISSA_MEMORY_DIR';

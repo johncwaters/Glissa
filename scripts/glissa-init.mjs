@@ -7,10 +7,9 @@ import { createInterface } from 'node:readline/promises'
 import { Writable } from 'node:stream'
 import { stdin, stdout } from 'node:process'
 import { isMainModule, runCommandLine } from './command-line.mjs'
-import { findConfigProblems, knownModuleNames, resolveGlissaConfigDirectory } from './glissa-config.mjs'
-import { resolveGlissaStateDirectory } from './glissa-state-directory.mjs'
+import { resolveGlissaConfigDirectory, resolveGlissaDataDirectory, resolveGlissaStateDirectory, resolveRepositoryPath } from '../lib/glissa-paths.mjs'
+import { findConfigProblems, knownModuleNames } from './glissa-config.mjs'
 import { readJsonFile } from './json-file.mjs'
-import { resolveGlissaDataDirectory, resolveRepositoryPath } from './repository-path.mjs'
 import { resolveGlissaDirectories } from './serve.mjs'
 
 const moduleSettingFields = {

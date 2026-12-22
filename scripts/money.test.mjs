@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { createTemporaryDirectoryRemovedAfterTest } from './fixture-test-helpers.mjs'
 import { simulatePayoff } from './money-math.mjs'
-import { getMoneyLedgerFilePath } from './glissa-state-directory.mjs'
+import { getMoneyLedgerFilePath } from '../lib/glissa-paths.mjs'
 import { isMoneyMessageDue, runMoneyCommand } from './money.mjs'
 
 process.env.GLISSA_HOME_TIME_ZONE = 'America/Denver'

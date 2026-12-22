@@ -4,7 +4,7 @@ import { createReadStream } from 'node:fs'
 import { link, lstat, mkdir, mkdtemp, readdir, readlink, realpath, rename, rmdir, unlink } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { isMainModule, runCommandLine } from './command-line.mjs'
-import { canonicalDirectory, resolveInstalledDataDirectory } from './repository-path.mjs'
+import { canonicalDirectory, resolveInstalledDataDirectory } from '../lib/glissa-paths.mjs'
 
 const migrationPaths = ['memory', 'context', 'briefs', 'research', 'travel', 'content', 'logs', 'tasks.json', 'calendar-allow.json', 'browse-domains.json']
 

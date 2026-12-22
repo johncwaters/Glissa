@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { isMainModule } from '../scripts/command-line.mjs';
-import { isPlainObject } from '../scripts/object-fields.mjs';
+import { isPlainObject } from '../lib/object-fields.mjs';
 
 const bufferApiUrl = 'https://api.buffer.com';
 const bufferPostIdPattern = /^[a-f\d]{24}$/;

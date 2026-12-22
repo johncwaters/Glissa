@@ -3,7 +3,7 @@ import { basename, resolve } from 'node:path'
 import { isCalendarDate } from './calendar-date.mjs'
 import { addUsageExitCode, isMainModule, nothingToDoExitCode, parseFlags, runCommandLine } from './command-line.mjs'
 import { readFrontmatter } from './frontmatter.mjs'
-import { resolveDataPath } from './repository-path.mjs'
+import { resolveDataPath } from '../lib/glissa-paths.mjs'
 
 const notAskedWithinDays = 14
 const expireFailureExitCode = 1

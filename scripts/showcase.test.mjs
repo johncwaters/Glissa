@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { findBriefViolations } from './brief-check.mjs'
-import { resolveRepositoryPath } from './repository-path.mjs'
+import { resolveRepositoryPath } from '../lib/glissa-paths.mjs'
 
 const showcaseDirectory = resolveRepositoryPath('showcase')
 const postsText = readFileSync(join(showcaseDirectory, 'posts.md'), 'utf8')

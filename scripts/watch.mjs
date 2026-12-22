@@ -2,8 +2,8 @@ import { mkdir } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { addUsageExitCode, isMainModule, readProcessStandardInput, runCommandLine } from './command-line.mjs'
 import { readJsonFile, withJsonFileLock, writeJsonFileAtomically } from './json-file.mjs'
-import { isPlainObject } from './object-fields.mjs'
-import { resolveDataPath } from './repository-path.mjs'
+import { isPlainObject } from '../lib/object-fields.mjs'
+import { resolveDataPath } from '../lib/glissa-paths.mjs'
 
 export const watchStateFailureExitCode = 255
 

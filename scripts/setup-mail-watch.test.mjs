@@ -9,6 +9,7 @@ import { captureTestCommand } from './process-test-helpers.mjs'
 
 const repositoryRoot = fileURLToPath(new URL('..', import.meta.url))
 const installedPackageRoot = createTemporaryDirectoryRemovedAfterTest('glissa-installed-package-')
+await cp(join(repositoryRoot, 'lib'), join(installedPackageRoot, 'lib'), { recursive: true })
 await cp(join(repositoryRoot, 'scripts'), join(installedPackageRoot, 'scripts'), { recursive: true })
 await cp(join(repositoryRoot, 'systemd'), join(installedPackageRoot, 'systemd'), { recursive: true })
 const setupScriptPath = join(installedPackageRoot, 'scripts', 'setup-mail-watch.sh')
@@ -266,10 +267,11 @@ test('the glissa script command creates its data directory, inherits arguments a
     const packageDirectory = join(fixture.temporaryDirectory, 'package')
     const dataDirectory = join(fixture.temporaryDirectory, 'new-data')
     await mkdir(join(packageDirectory, 'bin'), { recursive: true })
+    await mkdir(join(packageDirectory, 'lib'))
     await mkdir(join(packageDirectory, 'scripts'))
     await copyFile(glissaBinaryPath, join(packageDirectory, 'bin', 'glissa.mjs'))
-    for (const scriptName of ['command-line.mjs', 'repository-path.mjs']) {
-      await copyFile(join(repositoryRoot, 'scripts', scriptName), join(packageDirectory, 'scripts', scriptName))
+    for (const packageFilePath of ['lib/glissa-paths.mjs', 'scripts/command-line.mjs']) {
+      await copyFile(join(repositoryRoot, packageFilePath), join(packageDirectory, packageFilePath))
     }
     await writeFile(join(packageDirectory, 'scripts', 'probe.mjs'), "console.log(JSON.stringify({ cwd: process.cwd(), arguments: process.argv.slice(2) })); process.exitCode = 7\n")
     await writeFile(join(packageDirectory, 'scripts', 'probe.sh'), '#!/usr/bin/env bash\nprintf "%s\\n" "$PWD" "$1"\nexit 5\n')

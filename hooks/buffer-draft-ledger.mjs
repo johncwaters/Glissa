@@ -1,19 +1,16 @@
 import { mkdir } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { getContentFilePath, getScheduledAt, hasChatShorthand } from '../scripts/content.mjs';
 import { readJsonFileSync, withJsonFileLock, writeJsonFileAtomically } from '../scripts/json-file.mjs';
-import { isPlainObject } from '../scripts/object-fields.mjs';
+import { resolveGlissaStateDirectory } from '../lib/glissa-paths.mjs';
+import { isPlainObject } from '../lib/object-fields.mjs';
 
 export const bufferDraftLedgerMarker = 'buffer-drafts';
-const bufferDraftLedgerEnvironmentVariable = 'GLISSA_BUFFER_DRAFT_LEDGER';
 const bufferPostIdPattern = /^[a-f\d]{24}$/;
 const bufferDraftStatus = 'draft';
 
 export function resolveBufferDraftLedgerPath(environment = process.env) {
-  if (environment[bufferDraftLedgerEnvironmentVariable]) return environment[bufferDraftLedgerEnvironmentVariable];
-  const stateDirectory = environment.XDG_STATE_HOME || join(homedir(), '.local', 'state');
-  return join(stateDirectory, 'glissa', `${bufferDraftLedgerMarker}.json`);
+  return join(resolveGlissaStateDirectory(environment), `${bufferDraftLedgerMarker}.json`);
 }
 
 function readRecordedDrafts(environment) {

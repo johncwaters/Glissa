@@ -2,12 +2,12 @@ import { mkdir, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, resolve } from 'node:path'
 import { isCalendarDate } from './calendar-date.mjs'
-import { resolveGlissaStateDirectory } from './glissa-state-directory.mjs'
+import { resolveGlissaStateDirectory } from '../lib/glissa-paths.mjs'
+import { isPlainObject, validateStringFields } from '../lib/object-fields.mjs'
 import { escapeReservedCharacters } from './brief-format.mjs'
 import { addUsageExitCode, isMainModule, nothingToDoExitCode, readProcessStandardInput, runCommandLine, unreadableStateExitCode } from './command-line.mjs'
 import { readJsonFile, withJsonFileLock, writeJsonFileAtomically } from './json-file.mjs'
 import { getLogFilePath, logEvent } from './log.mjs'
-import { isPlainObject, validateStringFields } from './object-fields.mjs'
 
 export const usageExitCode = addUsageExitCode
 export const credentialsExitCode = 3

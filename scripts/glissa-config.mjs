@@ -1,28 +1,13 @@
 import { readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
 import { addUsageExitCode, isMainModule, runCommandLine } from './command-line.mjs'
-import { isPlainObject } from './object-fields.mjs'
+import { resolveGlissaConfigFilePath } from '../lib/glissa-paths.mjs'
+import { isPlainObject } from '../lib/object-fields.mjs'
 import { isValidTimeZone } from './operator-time-zone.mjs'
 
 export const knownModuleNames = ['content', 'changelog', 'digest', 'posthog', 'wallet']
 
 const accountAliasPattern = /^[a-z0-9][a-z0-9-]*$/
 const emailAddressPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-
-export function resolveGlissaConfigDirectory(environment = process.env) {
-  if (environment.GLISSA_CONFIG_DIR) return environment.GLISSA_CONFIG_DIR
-  return join(environment.XDG_CONFIG_HOME || join(homedir(), '.config'), 'glissa')
-}
-
-export function resolveGlissaConfigFilePath(environment = process.env) {
-  return join(resolveGlissaConfigDirectory(environment), 'config.json')
-}
-
-export function expandHomePath(filePath) {
-  if (filePath.startsWith('~/')) return join(homedir(), filePath.slice(2))
-  return filePath
-}
 
 function isNonEmptyString(value) {
   return typeof value === 'string' && value.trim() !== ''

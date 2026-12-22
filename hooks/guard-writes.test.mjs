@@ -1118,16 +1118,16 @@ function writePostStateReaderFixture(postState) {
   return readerPath;
 }
 
-function runBufferEditHook(ledgerContents, postState, ledgerPath = path.join(createScratchDirectory(), 'drafts.json')) {
+function runBufferEditHook(ledgerContents, postState, ledgerPath = path.join(createScratchDirectory(), 'buffer-drafts.json')) {
   const draftedPlanPath = writeContentPlanFixture([{ id: 'L02', platform: 'linkedin', plannedDate: '2026-10-13', slot: '09:15', copy: plannedBufferPost.copy, bufferPostId: draftedBufferPostId }]);
   fs.writeFileSync(ledgerPath, JSON.stringify(ledgerContents));
   const payload = JSON.stringify({ tool_name: 'mcp__buffer__edit_post', tool_use_id: 'toolu_edit', tool_input: { ...bufferDraftEditInput, postId: draftedBufferPostId } });
-  const environment = { GLISSA_CONTENT_FILE: draftedPlanPath, GLISSA_ASSET_BASE_URL: bufferAssetBaseUrl, GLISSA_BUFFER_DRAFT_LEDGER: ledgerPath, GLISSA_BUFFER_POST_STATE_READER: writePostStateReaderFixture(postState) };
+  const environment = { GLISSA_CONTENT_FILE: draftedPlanPath, GLISSA_ASSET_BASE_URL: bufferAssetBaseUrl, GLISSA_STATE_DIR: path.dirname(ledgerPath), GLISSA_BUFFER_POST_STATE_READER: writePostStateReaderFixture(postState) };
   return withTestEnvironment(environment, () => runGuardHook(payload));
 }
 
 test('the hook allows an edit of a recorded draft the live reader shows unchanged and marks it for the record hook', async () => {
-  const ledgerPath = path.join(createScratchDirectory(), 'drafts.json');
+  const ledgerPath = path.join(createScratchDirectory(), 'buffer-drafts.json');
   const hookOutput = await runBufferEditHook({ [draftedBufferPostId]: { updatedAt: draftSavedAt } }, { status: 'draft', updatedAt: draftSavedAt }, ledgerPath);
   assert.equal(hookOutput.stdoutText, '');
   assert.deepEqual(readJsonFileSync(ledgerPath), { [draftedBufferPostId]: { updatedAt: draftSavedAt, pendingEditToolUseId: 'toolu_edit' } });

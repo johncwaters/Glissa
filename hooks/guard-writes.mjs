@@ -21,10 +21,9 @@ import { readChatRecords } from '../scripts/chat-log.mjs';
 import { readJsonFileSync } from '../scripts/json-file.mjs';
 import { logEvent } from '../scripts/log.mjs';
 import { createMemoryWriteInspector, resolveMemoryDirectory } from '../scripts/memory-check.mjs';
-import { isPlainObject } from '../scripts/object-fields.mjs';
-import { getMoneyLedgerFilePath } from '../scripts/glissa-state-directory.mjs';
+import { isPlainObject } from '../lib/object-fields.mjs';
+import { getMoneyLedgerFilePath, resolveGlissaDataDirectory, resolveRepositoryPath } from '../lib/glissa-paths.mjs';
 import { readGlissaConfig } from '../scripts/glissa-config.mjs';
-import { resolveGlissaDataDirectory, resolveRepositoryPath } from '../scripts/repository-path.mjs';
 
 const unreadableHookPayloadReason = 'Write policy denies unreadable hook payload.';
 const browseDomainsFileEnvironmentVariable = 'GLISSA_BROWSE_DOMAINS_FILE';

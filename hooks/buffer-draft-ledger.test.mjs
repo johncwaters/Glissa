@@ -12,7 +12,7 @@ const savedPostText = `{"id":"${savedPostId}","status":"draft","text":"A setup g
 
 function createLedgerEnvironment() {
   const scratchDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'glissa-drafts-'));
-  return { GLISSA_BUFFER_DRAFT_LEDGER: path.join(scratchDirectory, 'nested', 'drafts.json') };
+  return { GLISSA_STATE_DIR: path.join(scratchDirectory, 'state') };
 }
 
 test('reads the saved draft from a Buffer MCP response in every content shape', () => {

@@ -4,11 +4,11 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { readChatRecords } from './chat-log.mjs'
 import { isMainModule, runCommandLine } from './command-line.mjs'
-import { knownModuleNames, readGlissaConfig, resolveGlissaConfigFilePath } from './glissa-config.mjs'
+import { resolveGlissaConfigFilePath, resolveRepositoryPath } from '../lib/glissa-paths.mjs'
+import { knownModuleNames, readGlissaConfig } from './glissa-config.mjs'
 import { logEvent } from './log.mjs'
 import { resolveOperatorTimeZone } from './operator-time-zone.mjs'
 import { getProfileDirectory } from './profile.mjs'
-import { resolveRepositoryPath } from './repository-path.mjs'
 import {
   isSocketAnswering,
   readServeState,

@@ -4,7 +4,7 @@ import { isCalendarDate } from './calendar-date.mjs'
 import { addUsageExitCode, isMainModule, nothingToDoExitCode, runCommandLine } from './command-line.mjs'
 import { readFrontmatter } from './frontmatter.mjs'
 import { parseProfileLine } from './profile.mjs'
-import { resolveDataPath } from './repository-path.mjs'
+import { resolveDataPath } from '../lib/glissa-paths.mjs'
 
 const expiringWithinDays = 3
 const openStateMinimumAgeDays = 7

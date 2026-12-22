@@ -8,6 +8,7 @@ Instructions for carbon units editing Glissa, a personal-assistant runtime.
 - `prompts/persona.md`: default voice.
 - `hooks/guard-writes*.mjs`: PreToolUse write guard enforcing the Write policy, pinned by `hooks/guard-writes.test.mjs`.
 - `scripts/`: CLIs.
+- `lib/`: helpers shared by `scripts/` and `hooks/`; imports nothing from either.
 - `.claude/skills` and `.claude/agents`: the runtime's skills and subagents.
 - `systemd/`: units.
 

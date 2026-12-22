@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { bufferMoveMinimumLeadMinutes } from '../scripts/content.mjs';
 import { formatViolation, isLexicallyAndReallyInsideDirectory, isLexicallyInsideMemory } from '../scripts/memory-check.mjs';
-import { isPlainObject } from '../scripts/object-fields.mjs';
+import { isPlainObject } from '../lib/object-fields.mjs';
 import { trailingProvenanceStampPattern } from '../scripts/profile.mjs';
 import { asFieldMap, decideOperatorStartedTurn, deny, denyWithReason, unreadablePayloadReason } from './guard-decision.mjs';
 import { decideWalletCommand, decideWalletReadTool } from './guard-wallet.mjs';

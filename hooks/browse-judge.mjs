@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readRecordedPageText } from './browse-page-origin.mjs';
 import { moneyCommandName } from '../scripts/dispatch-modes.mjs';
-import { resolveGlissaStateDirectory } from '../scripts/glissa-state-directory.mjs';
+import { resolveGlissaStateDirectory } from '../lib/glissa-paths.mjs';
 import {
   channelAttributeNamesThePluginAlwaysEmits,
   channelTagName,
