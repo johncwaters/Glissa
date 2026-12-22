@@ -15,6 +15,7 @@ const accountEntries = [
   { id: 'checking', name: 'Checking', accountType: 'CurrentAccount', currencyCode: 'USD', archived: false, balance: { currentBalance: 3000 }, recordStats: { recordDate: { max: '2026-12-22T00:00:00Z' } } },
   { id: 'card', name: 'Card', accountType: 'CreditCard', currencyCode: 'USD', archived: false, balance: { currentBalance: -1200 }, recordStats: { recordDate: { max: '2026-12-19T00:00:00Z' } } },
 ]
+const olderAccounts = Array.from({ length: 20 }, (_, accountIndex) => ({ id: `older-${accountIndex}`, name: `Older ${accountIndex}`, accountType: 'General', currencyCode: 'USD', archived: true, balance: { currentBalance: 0 } }))
 const records = [
   ['2026-11-01', 'income', 'Income', null, 'checking', 5000],
   ['2026-11-03', 'expense', 'Transfer', 'Card Bank', 'checking', -2000],
@@ -28,10 +29,17 @@ const records = [
   ['2026-12-21', 'expense', 'Groceries', 'Market', 'card', -210],
 ]
 
+function readFakeAccountPage({ limit, offset = 0 }) {
+  if (limit > 20) throw new Error(`Wallet refused get_accounts: ${limit} is greater than the maximum of 20`)
+  const accounts = [...olderAccounts, ...accountEntries]
+  return { accounts: accounts.slice(offset, offset + limit), total: accounts.length, ...(offset + limit < accounts.length ? { nextOffset: offset + limit } : {}) }
+}
+
 function createFakeWallet(walletRecords, { listLimit = 200 } = {}) {
-  return async () => async (toolName, { recordDate, groupBy }) => {
+  return async () => async (toolName, toolArguments) => {
     if (toolName === 'get_client_profile') return { syncState: 'complete' }
-    if (toolName === 'get_accounts') return { accounts: accountEntries }
+    if (toolName === 'get_accounts') return readFakeAccountPage(toolArguments)
+    const { recordDate, groupBy } = toolArguments
     const [fromDate, untilDate] = recordDate.map((bound) => bound.slice(bound.indexOf('.') + 1))
     const totalsByGroup = new Map()
     for (const [day, recordType, category, counterParty, accountId, amount] of walletRecords) {
@@ -92,7 +100,7 @@ test('a saved link survives a rename, a new balance starts from its own date, an
     const renamedRecords = records.map((record) => record.with(2, record[2] === 'Groceries' ? 'Food shop' : record[2]))
     const renamedWallet = async () => {
       const callWalletTool = await createFakeWallet(renamedRecords)()
-      return async (toolName, toolArguments) => (toolName === 'get_accounts' ? { accounts: renamedAccounts } : callWalletTool(toolName, toolArguments))
+      return async (toolName, toolArguments) => (toolName === 'get_accounts' ? { accounts: renamedAccounts, total: renamedAccounts.length } : callWalletTool(toolName, toolArguments))
     }
     await runMoneyCommand(['sync'], { environment, now: new Date('2026-12-22T18:00:00Z'), openWallet: renamedWallet, writeOutput: () => {} })
     const report = await run(['report'], { now: new Date('2027-01-02T17:00:00Z') })

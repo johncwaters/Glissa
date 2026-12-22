@@ -6,7 +6,9 @@ import { addDays, countDaysBetween } from './money-math.mjs'
 const walletEndpoint = 'https://mcp.wallet.budgetbakers.com'
 const walletReadToolNames = new Set(['get_client_profile', 'get_accounts', 'get_records_aggregation'])
 const requestTimeoutMs = 30_000
-const listLimit = 200
+const totalsLimit = 200
+const accountsLimit = 20
+const maxAccountPages = 10
 
 async function readAuthorizationHeader() {
   const headerFilePath = join(homedir(), '.config', 'glissa', 'wallet-headers.txt')
@@ -55,16 +57,19 @@ export async function connectToWallet() {
       authorization, sessionId, message: { id: requestId, method: 'tools/call', params: { name: toolName, arguments: toolArguments } },
     })
     const toolResponse = message?.result
-    if (!toolResponse || toolResponse.isError) throw new Error(`Wallet refused ${toolName}`)
+    if (!toolResponse || toolResponse.isError) {
+      const [schemaRejection] = /^schema validation failed[^.\n]*/.exec(toolResponse?.content?.[0]?.text ?? '') ?? []
+      throw new Error([`Wallet refused ${toolName}`, schemaRejection].filter(Boolean).join(': '))
+    }
     return toolResponse.structuredContent ?? JSON.parse(toolResponse.content[0].text)
   }
 }
 
-async function readWholeList(callWalletTool, toolName, toolArguments, listFieldName) {
-  const page = await callWalletTool(toolName, { ...toolArguments, limit: listLimit, offset: 0 })
+async function readListPage(callWalletTool, toolName, toolArguments, listFieldName) {
+  const page = await callWalletTool(toolName, toolArguments)
   const entries = page?.[listFieldName]
   if (!Array.isArray(entries)) throw new Error(`Wallet returned no ${listFieldName} list`)
-  return { entries, isCutOff: entries.length >= listLimit || (page.nextOffset ?? null) !== null }
+  return { entries, nextOffset: page.nextOffset ?? null, total: page.total }
 }
 
 export async function requireSyncedWallet(callWalletTool) {
@@ -73,16 +78,28 @@ export async function requireSyncedWallet(callWalletTool) {
 }
 
 export async function readWalletAccounts(callWalletTool) {
-  const { entries, isCutOff } = await readWholeList(callWalletTool, 'get_accounts', {}, 'accounts')
-  if (isCutOff) throw new Error(`Wallet returned only part of the account list`)
-  return entries
+  const accountsById = new Map()
+  let offset = 0
+  let expectedTotal = null
+  for (let pageNumber = 1; pageNumber <= maxAccountPages; pageNumber += 1) {
+    const { entries, nextOffset, total } = await readListPage(callWalletTool, 'get_accounts', { limit: accountsLimit, offset }, 'accounts')
+    expectedTotal ??= total
+    if (total !== expectedTotal) break
+    for (const account of entries) accountsById.set(account.id, account)
+    if (nextOffset === null) {
+      if (accountsById.size !== expectedTotal) break
+      return [...accountsById.values()]
+    }
+    offset = nextOffset
+  }
+  throw new Error('Wallet returned only part of the account list')
 }
 
 export async function readWalletTotals(callWalletTool, { fromDate, untilDate, groupBy }) {
-  const { entries, isCutOff } = await readWholeList(callWalletTool, 'get_records_aggregation', {
-    recordDate: [`gte.${fromDate}`, `lt.${untilDate}`], groupBy, compute: ['amount:sum'],
+  const { entries, nextOffset } = await readListPage(callWalletTool, 'get_records_aggregation', {
+    recordDate: [`gte.${fromDate}`, `lt.${untilDate}`], groupBy, compute: ['amount:sum'], limit: totalsLimit, offset: 0,
   }, 'results')
-  if (!isCutOff) return entries
+  if (entries.length < totalsLimit && nextOffset === null) return entries
   const dayCount = countDaysBetween(fromDate, untilDate)
   if (dayCount <= 1) throw new Error(`Wallet holds too many totals on ${fromDate}`)
   const middleDate = addDays(fromDate, Math.floor(dayCount / 2))
