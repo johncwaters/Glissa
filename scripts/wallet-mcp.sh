@@ -11,7 +11,7 @@ if [ "$((8#$walletHeaderFileMode & 8#077))" -ne 0 ]; then
   exit 1
 fi
 if ! command -v mcp-remote >/dev/null 2>&1; then
-  echo "Refusing to start: mcp-remote is not on PATH ($PATH), converge dotfiles, whose npm globals list installs it" >&2
+  echo "Refusing to start: mcp-remote is not on PATH ($PATH), run npm install -g mcp-remote" >&2
   exit 1
 fi
 walletStatus="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -X POST -H "@$walletHeaderFile" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \

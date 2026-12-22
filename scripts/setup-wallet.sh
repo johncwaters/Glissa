@@ -126,7 +126,7 @@ NODE
 }
 
 [ -f "$configurationDirectory/config.json" ] || { echo "setup: $configurationDirectory/config.json is missing, run glissa init first" >&2; exit 1; }
-command -v mcp-remote >/dev/null 2>&1 || { echo "setup: mcp-remote is not on PATH, converge dotfiles, whose npm globals list installs it" >&2; exit 1; }
+command -v mcp-remote >/dev/null 2>&1 || { echo "setup: mcp-remote is not on PATH, run npm install -g mcp-remote" >&2; exit 1; }
 installedGlissaConfigModule="$(resolveInstalledGlissaConfigModule)"
 requireInstalledGlissaKnowsWallet "$installedGlissaConfigModule"
 readWalletToken

@@ -11,7 +11,7 @@ if [ "$((8#$posthogHeaderFileMode & 8#077))" -ne 0 ]; then
   exit 1
 fi
 if ! command -v mcp-remote >/dev/null 2>&1; then
-  echo "Refusing to start: mcp-remote is not on PATH ($PATH), converge dotfiles, whose npm globals list installs it" >&2
+  echo "Refusing to start: mcp-remote is not on PATH ($PATH), run npm install -g mcp-remote" >&2
   exit 1
 fi
 exec mcp-remote 'https://mcp.posthog.com/mcp?readonly=true' --transport http-only --header-file "$posthogHeaderFile"
