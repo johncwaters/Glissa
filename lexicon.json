@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "concepts": [
+    {
+      "name": "glissa",
+      "definition": "The personal-assistant runtime this repository builds: a headless Claude Code session supervised by scripts/serve.mjs that acts for the operator."
+    },
+    {
+      "name": "telegram",
+      "definition": "The chat channel the operator and Glissa talk over, through the Telegram plugin's reply tool."
+    },
+    {
+      "name": "wallet",
+      "definition": "The Wallet by BudgetBakers service holding the operator's accounts and records, which Glissa reads and never writes."
+    },
+    {
+      "name": "gmail",
+      "definition": "The mail service Glissa reads and triages, and writes only drafts and labels to."
+    }
+  ]
+}

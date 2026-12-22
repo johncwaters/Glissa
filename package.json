@@ -6,7 +6,7 @@
     "test": "GLISSA_DATA_DIR=\"$(mktemp -d)\" node --test hooks/*.test.mjs scripts/*.test.mjs"
   },
   "devDependencies": {
-    "@posthog/coherence": "1.8.0"
+    "@posthog/coherence": "1.18.0"
   },
   "files": [
     "bin/",
