@@ -249,6 +249,31 @@ test('dispatch writes the mode and succeeds after an accepted answer', async () 
   })
 })
 
+test('the money check reaches the session only with the wallet module on and a message due', async () => {
+  await withTemporaryDirectory('glissa-dispatch-', async (temporaryDirectory) => {
+    let connectionCount = 0
+    const server = createServer((connection) => {
+      connectionCount += 1
+      connection.on('data', () => connection.end('accepted\n'))
+    })
+    await listenOnUnixSocket(server, join(temporaryDirectory, 'dispatch.sock'))
+    const exampleConfig = JSON.parse(await readFile(new URL('../config.example.json', import.meta.url), 'utf8'))
+    const environment = { ...process.env, GLISSA_RUNTIME_DIR: temporaryDirectory, GLISSA_STATE_DIR: temporaryDirectory, GLISSA_CONFIG_DIR: temporaryDirectory, GLISSA_DATA_DIR: temporaryDirectory }
+    const dispatchMoney = async ({ modules, isDue }) => {
+      await writeFile(join(temporaryDirectory, 'config.json'), JSON.stringify({ ...exampleConfig, modules }))
+      assert.equal(await dispatchCommand(['money'], { environment, isMoneyDue: async () => isDue }), 0)
+      return connectionCount
+    }
+    try {
+      assert.equal(await dispatchMoney({ modules: [], isDue: true }), 0)
+      assert.equal(await dispatchMoney({ modules: ['wallet'], isDue: false }), 0)
+      assert.equal(await dispatchMoney({ modules: ['wallet'], isDue: true }), 1)
+    } finally {
+      await closeServer(server)
+    }
+  })
+})
+
 test('a missing argument exits two without connecting', async () => {
   await withTemporaryDirectory('glissa-dispatch-', async (temporaryDirectory) => {
     const socketPath = join(temporaryDirectory, 'dispatch.sock')

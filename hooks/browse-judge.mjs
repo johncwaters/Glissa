@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readRecordedPageText } from './browse-page-origin.mjs';
+import { moneyCommandName } from '../scripts/dispatch-modes.mjs';
 import { resolveGlissaStateDirectory } from '../scripts/glissa-state-directory.mjs';
 import {
   channelAttributeNamesThePluginAlwaysEmits,
@@ -26,7 +27,7 @@ export const operatorExchangeMaxGapMs = 10 * 60 * 1000;
 export const operatorExchangeMaxMessages = 3;
 
 export { telegramChannelSource };
-export const commandNamesOnlyATimerDispatchStarts = new Set(['daily-brief', 'tasks', 'mail-watch', 'content']);
+export const commandNamesOnlyATimerDispatchStarts = new Set(['daily-brief', 'tasks', 'mail-watch', 'content', moneyCommandName]);
 
 const channelOpeningMarker = `<${channelTagName}`;
 const channelClosingMarker = `</${channelTagName}>`;
@@ -204,7 +205,7 @@ export function readTurnOrigin(transcriptText) {
     }
     const commandMatch = commandNamePattern.exec(entryText);
     if (commandMatch && commandNamesOnlyATimerDispatchStarts.has(commandMatch[1])) {
-      return { origin: timerTurnOrigin, request: '', newestMessage: '', requestedAtMs: null };
+      return { origin: timerTurnOrigin, timerCommandName: commandMatch[1], request: '', newestMessage: '', requestedAtMs: null };
     }
   }
   return { origin: unknownTurnOrigin, request: '', newestMessage: '', requestedAtMs: null };
@@ -238,7 +239,7 @@ export function readOperatorTurn(
 ) {
   const turn = readTurnOriginFromTranscript(transcriptPath, readTranscript);
   if (!turn) return emptyOperatorTurn;
-  if (turn.origin === timerTurnOrigin) return { ...emptyOperatorTurn, isTimerStartedTurn: true };
+  if (turn.origin === timerTurnOrigin) return { ...emptyOperatorTurn, isTimerStartedTurn: true, timerCommandName: turn.timerCommandName };
   if (turn.origin !== operatorTurnOrigin) return emptyOperatorTurn;
   if (turn.request.length === 0) return emptyOperatorTurn;
   const startedByOperator = isOperatorRequestFresh(turn.requestedAtMs, readClockMs());

@@ -5,10 +5,10 @@ import { bufferMoveMinimumLeadMinutes } from '../scripts/content.mjs';
 import { formatViolation, isLexicallyAndReallyInsideDirectory, isLexicallyInsideMemory } from '../scripts/memory-check.mjs';
 import { isPlainObject } from '../scripts/object-fields.mjs';
 import { trailingProvenanceStampPattern } from '../scripts/profile.mjs';
+import { asFieldMap, decideOperatorStartedTurn, deny, denyWithReason, unreadablePayloadReason } from './guard-decision.mjs';
+import { decideWalletCommand, decideWalletReadTool } from './guard-wallet.mjs';
 
 const mcpToolPrefix = 'mcp__';
-
-export const unreadablePayloadReason = 'guard could not read the tool payload';
 
 const browseSchemes = new Set(['http:', 'https:']);
 const localNetworkHostSuffixes = ['localhost', 'local', 'internal', 'lan', 'home.arpa', 'ts.net', 'home', 'corp', 'intranet'];
@@ -347,24 +347,11 @@ const guardedScriptDenyReasonByBasename = {
   'setup-wallet.sh': 'installs the Wallet token and runs only in the operator\'s terminal'
 };
 const posthogKeyMarkers = ['posthog-headers', 'mcp.posthog.com', 'us.posthog.com', 'eu.posthog.com', 'app.posthog.com', 'us.i.posthog.com', 'eu.i.posthog.com'];
-const walletTokenMarkers = ['wallet-headers', 'budgetbakers'];
 const configurationDirectoryVariableNames = ['xdg_config_home', 'glissa_config_dir'];
 const shellQuotingCharactersPattern = /['"\\]/g;
 const shellWordBoundaryPattern = /[\s;|&()<>=@`]+/;
 const pathLikeWordPattern = /^[~/.$]/;
 const subagentTranscriptDepthUnderProjects = 3;
-const walletReaderAgentType = 'glissa:money-reader';
-const walletFullAccountNumberField = 'revealBankAccountNumber';
-const walletReadTools = new Set([
-  'get_client_profile',
-  'get_accounts',
-  'get_records',
-  'get_records_aggregation',
-  'get_budgets',
-  'get_categories',
-  'get_labels',
-  'get_entity'
-]);
 const posthogLookupVerbs = new Set(['help', 'tools', 'search', 'info', 'schema', 'learn']);
 const posthogReadToolPatterns = [/-list$/, /-get$/, /-get-all$/, /-retrieve$/, /^query-/, /^execute-sql$/, /^read-data-schema$/, /^docs-search$/];
 const posthogAllowedCallFlags = new Set(['--json']);
@@ -528,20 +515,6 @@ const readableEventRecurrences = new Set([
   seriesOccurrenceEventRecurrence
 ]);
 
-function deny(toolName) {
-  return { allow: false, reason: `Write policy denies ${toolName}.` };
-}
-
-function denyWithReason(reason) {
-  return { allow: false, reason };
-}
-
-function decideOperatorStartedTurn(context, reasonWhenTheGuardCannotTell, reasonWhenTheOperatorDidNotStartTheTurn) {
-  if (typeof context.isOperatorStartedTurn !== 'function') return denyWithReason(reasonWhenTheGuardCannotTell);
-  if (context.isOperatorStartedTurn(context.transcriptPath) === true) return { allow: true };
-  return denyWithReason(reasonWhenTheOperatorDidNotStartTheTurn);
-}
-
 function splitToolName(toolName) {
   const serverAndAction = toolName.slice(mcpToolPrefix.length);
   const separatorIndex = serverAndAction.indexOf('__');
@@ -550,11 +523,6 @@ function splitToolName(toolName) {
     serverName: serverAndAction.slice(0, separatorIndex),
     actionName: serverAndAction.slice(separatorIndex + 2)
   };
-}
-
-function asFieldMap(toolInput) {
-  if (!toolInput || typeof toolInput !== 'object') return {};
-  return toolInput;
 }
 
 function normalizeFieldName(fieldName) {
@@ -2465,15 +2433,6 @@ function decideCommandAvoidsPrivateDirectories(toolName, commandText) {
   return { allow: true };
 }
 
-function decideCommandAvoidsWalletToken(toolName, commandText) {
-  const lowercaseCommandText = expandAssignedVariablesOutsideQuoting(commandText).toLowerCase();
-  const walletTokenMarker = walletTokenMarkers.find((marker) => lowercaseCommandText.includes(marker));
-  if (walletTokenMarker === undefined) return { allow: true };
-  return denyWithReason(
-    `Write policy denies ${toolName}: the command names ${walletTokenMarker}, and only the guarded Wallet MCP read tools use the Wallet token.`
-  );
-}
-
 function decideCommandAvoidsPosthogKey(toolName, commandText) {
   const lowercaseCommandText = commandText.toLowerCase();
   const posthogKeyMarker = posthogKeyMarkers.find((marker) => lowercaseCommandText.includes(marker));
@@ -3309,8 +3268,8 @@ function decideBashCommand(toolName, toolInput, context) {
   if (!bufferKeyDecision.allow) return bufferKeyDecision;
   const posthogKeyDecision = decideCommandAvoidsPosthogKey(toolName, commandText);
   if (!posthogKeyDecision.allow) return posthogKeyDecision;
-  const walletTokenDecision = decideCommandAvoidsWalletToken(toolName, commandText);
-  if (!walletTokenDecision.allow) return walletTokenDecision;
+  const walletDecision = decideWalletCommand({ toolName, shellWords: expandAssignedVariablesOutsideQuoting(commandText).toLowerCase().split(shellWordBoundaryPattern), doesPathComponentMatch, context });
+  if (!walletDecision.allow) return walletDecision;
   const privateDirectoryDecision = decideCommandAvoidsPrivateDirectories(toolName, commandText);
   if (!privateDirectoryDecision.allow) return privateDirectoryDecision;
   const commandNamesGog = doesCommandNameGog(commandText);
@@ -3465,21 +3424,6 @@ function decidePosthogReadCommand(toolName, command) {
 function decidePosthogReadTool(actionName, toolName, toolInput) {
   if (actionName !== posthogExecActionName) return deny(toolName);
   return decidePosthogReadCommand(toolName, asFieldMap(toolInput).command);
-}
-
-function decideWalletReadTool(actionName, toolName, toolInput, context) {
-  if (!walletReadTools.has(actionName)) return deny(toolName);
-  if (context.agentType !== walletReaderAgentType) {
-    return denyWithReason(`Write policy denies ${toolName}: only the ${walletReaderAgentType} agent reads Wallet; ask it the money question.`);
-  }
-  if (walletFullAccountNumberField in asFieldMap(toolInput)) {
-    return denyWithReason(`Write policy denies ${toolName}: full bank account numbers are never read.`);
-  }
-  return decideOperatorStartedTurn(
-    context,
-    `Write policy denies ${toolName}: the guard cannot tell who started this turn.`,
-    `Write policy denies ${toolName}: Wallet is read only in a turn the operator started.`
-  );
 }
 
 const decidersByConnector = {

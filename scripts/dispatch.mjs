@@ -7,6 +7,7 @@ import { isMainModule, runCommandLine } from './command-line.mjs'
 import { getChangelogFilePath, getContentFilePath, isChangelogPostDue } from './content.mjs'
 import { isModuleEnabled, readGlissaConfig, resolveGlissaConfigFilePath } from './glissa-config.mjs'
 import { logEvent } from './log.mjs'
+import { isMoneyMessageDue } from './money.mjs'
 import { getLocalDateAndMinutes, resolveOperatorTimeZone, surfaceWindow } from './operator-time-zone.mjs'
 import { getProfileDirectory, parseProfileLine } from './profile.mjs'
 import { resolveDataPath, resolveRepositoryPath } from './repository-path.mjs'
@@ -242,24 +243,30 @@ async function isSurfaceMoment({ environment, now, profileDirectory }) {
   return !(await isOperatorBusy({ environment, now }))
 }
 
-export async function runDispatch(commandArguments, { environment = process.env, now = new Date(), profileDirectory = getProfileDirectory(environment) } = {}) {
+function isModuleOn(environment, moduleName) {
+  try {
+    return isModuleEnabled(readGlissaConfig(resolveGlissaConfigFilePath(environment)), moduleName)
+  } catch {
+    return false
+  }
+}
+
+async function isModuleMessageDue({ mode, moduleName, environment, isDue }) {
+  if (isModuleOn(environment, moduleName)) return isDue()
+  logEvent('dispatch', 'skipped', { mode, reason: 'module off' })
+  return false
+}
+
+export async function runDispatch(commandArguments, { environment = process.env, now = new Date(), profileDirectory = getProfileDirectory(environment), isMoneyDue = isMoneyMessageDue } = {}) {
   const [mode] = commandArguments
   if (!mode) return 2
   if (mode === 'tasks' && !(await getDueTasks(getTaskFilePath(environment), now)).some((task) => pushedTaskKinds.has(task.kind))) return 0
   if (mode === 'watch' && !(await hasWatchWorkForSession({ environment, now, profileDirectory }))) return 0
-  if (mode === 'changelog') {
-    let config = null
-    try {
-      config = readGlissaConfig(resolveGlissaConfigFilePath(environment))
-    } catch {
-      config = null
-    }
-    if (config === null || !isModuleEnabled(config, 'changelog')) {
-      logEvent('dispatch', 'skipped', { mode, reason: 'module off' })
-      return 0
-    }
-    if (!(await isChangelogPostDue({ contentFilePath: getContentFilePath(environment), changelogFilePath: getChangelogFilePath(environment), now }))) return 0
-  }
+  if (mode === 'changelog' && !(await isModuleMessageDue({
+    mode, moduleName: 'changelog', environment,
+    isDue: () => isChangelogPostDue({ contentFilePath: getContentFilePath(environment), changelogFilePath: getChangelogFilePath(environment), now }),
+  }))) return 0
+  if (mode === 'money' && !(await isModuleMessageDue({ mode, moduleName: 'wallet', environment, isDue: () => isMoneyDue({ environment, now }) }))) return 0
   if (mode === 'surface' && !(await isSurfaceMoment({ environment, now, profileDirectory }))) return 0
   const { runtimeDirectory } = resolveGlissaDirectories(environment)
   if (!runtimeDirectory) {

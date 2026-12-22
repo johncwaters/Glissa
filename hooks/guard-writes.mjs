@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
 import { readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { judgeBrowseAction, readOperatorTurn } from './browse-judge.mjs';
 import { readRecordedPageHost } from './browse-page-origin.mjs';
@@ -22,6 +22,7 @@ import { readJsonFileSync } from '../scripts/json-file.mjs';
 import { logEvent } from '../scripts/log.mjs';
 import { createMemoryWriteInspector, resolveMemoryDirectory } from '../scripts/memory-check.mjs';
 import { isPlainObject } from '../scripts/object-fields.mjs';
+import { getMoneyLedgerFilePath } from '../scripts/glissa-state-directory.mjs';
 import { readGlissaConfig } from '../scripts/glissa-config.mjs';
 import { resolveGlissaDataDirectory, resolveRepositoryPath } from '../scripts/repository-path.mjs';
 
@@ -390,10 +391,12 @@ async function run() {
     accountAliases: readConfiguredAccountAliases(),
     enabledModuleNames: readEnabledModuleNames(),
     workingDirectory: payload.cwd,
+    moneyDirectory: dirname(getMoneyLedgerFilePath(process.env)),
     memoryWriteInspector: createMemoryWriteInspector(memoryDirectory),
     readStatedContactText: () => readStatedContactText(process.env),
     isOperatorStartedTurn: () => readOperatorTurnOnce().startedByOperator,
     isTimerStartedTurn: () => readOperatorTurnOnce().isTimerStartedTurn,
+    readTimerCommandName: () => readOperatorTurnOnce().timerCommandName,
     readNewestOperatorMessageText: () => readOperatorTurnOnce().newestMessageText,
     readOperatorExchangeText: () => readOperatorTurnOnce().requestText,
     readLastReplyBeforeNewestMessageText: () => readOperatorTurnOnce().lastReplyBeforeNewestMessageText,

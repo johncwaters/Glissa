@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { decideToolPermission as decideToolPermissionUnderContext, unreadablePayloadReason } from './guard-writes-core.mjs';
+import { unreadablePayloadReason } from './guard-decision.mjs';
+import { decideToolPermission as decideToolPermissionUnderContext } from './guard-writes-core.mjs';
 import { createMemoryWriteInspector } from '../scripts/memory-check.mjs';
 import {
   createLogFilePath,
@@ -1353,6 +1354,43 @@ test('allows Wallet lookups only from the money reader in a turn the operator st
 test('denies the Wallet launcher, its setup script, and any command naming the Wallet token file or API hosts', () => {
   for (const commandText of ['bash scripts/wallet-mcp.sh', 'scripts/setup-wallet.sh', 'cat ~/.config/glissa/wallet-headers.txt', 'curl https://MCP.Wallet.BudgetBakers.com', 'curl https://rest.budgetbakers.com/wallet/v1/api/accounts']) {
     assert.equal(decideBashCommandText(commandText).allow, false, commandText);
+  }
+});
+
+test('runs the money script only in an operator turn or the money check, and never opens the money file', () => {
+  const decideInTurn = (commandText, turnContext) => decideToolPermission('Bash', { command: commandText }, turnContext);
+  const operatorTurn = { isOperatorStartedTurn: () => true, readTimerCommandName: () => undefined };
+  const timerTurnOf = (timerCommandName) => ({ isOperatorStartedTurn: () => false, readTimerCommandName: () => timerCommandName });
+
+  for (const commandText of ['node scripts/money.mjs report', 'glissa script money.mjs report']) {
+    assert.deepEqual(decideInTurn(commandText, operatorTurn), { allow: true }, commandText);
+    assert.deepEqual(decideInTurn(commandText, timerTurnOf('money')), { allow: true }, commandText);
+    assert.equal(decideInTurn(commandText, {}).allow, false, commandText);
+  }
+  for (const commandText of ['node scripts/money.mjs report', 'node scripts/"mon""ey.mjs" report', 'node scripts/mon*.mjs report', 'node scripts/*oney* report', 'node scripts/[m]oney.?js report', 's=money.mjs; node scripts/$s report']) {
+    assert.match(decideInTurn(commandText, timerTurnOf('mail-watch')).reason, /only in a turn the operator started or the money check/, commandText);
+  }
+  for (const commandText of [
+    'cat ~/.local/state/glissa/money/ledger.json',
+    'cat ~/.local/state/gl*/m*/l*',
+    'grep -r balance ~/.local/state/glissa',
+    'cd ~/.local/state/glissa && cat money/ledger.json',
+    'cat $GLISSA_STATE_DIR/m*/l*',
+    'grep -rh balance ~/.local',
+    'grep -rh balance $HOME',
+    'find ~ -name "ledger.json" -exec cat {} +',
+    'cat ~/.local/**/l*',
+    'cd ~/.local && cat state/glissa/m*/l*',
+    'cd ~/.local/state/glissa/browser && cat ../m*/l*',
+    'cat ../../state/glissa/m*/l*'
+  ]) {
+    assert.match(decideInTurn(commandText, { ...operatorTurn, workingDirectory: path.join(os.homedir(), '.local/share/glissa') }).reason, /reaches the money file/, commandText);
+  }
+  assert.match(decideInTurn('cat /srv/state/m*/l*', { ...operatorTurn, moneyDirectory: '/srv/state/money' }).reason, /reaches the money file/);
+  const mailWatchTurn = { ...timerTurnOf('mail-watch'), isTimerStartedTurn: () => true };
+  assert.match(decideInTurn('grep -h net ~/.claude/projects/p/yesterday.jsonl', mailWatchTurn).reason, /session transcripts/);
+  for (const commandText of ['cat ~/.local/state/glissa/serve-state.json', 'cat ~/.claude/projects/p/session/tool-results/mail.txt', 'ls skills/*/*']) {
+    assert.deepEqual(decideInTurn(commandText, mailWatchTurn), { allow: true }, commandText);
   }
 });
 

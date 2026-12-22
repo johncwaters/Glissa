@@ -23,6 +23,7 @@ import {
   recordPageHostFromBrowserResult,
   recordPageTextFromBrowserResult
 } from './browse-page-origin.mjs';
+import { promptsByMode } from '../scripts/dispatch-modes.mjs';
 import { createTemporaryDirectoryRemovedAfterTest, withTestEnvironment } from '../scripts/fixture-test-helpers.mjs';
 
 const requestTimestampText = '2026-09-15T14:00:00.000Z';
@@ -827,8 +828,7 @@ test('runs the alignment check in an owner-only directory no other account can p
 const serveScriptText = fs.readFileSync(fileURLToPath(new URL('../scripts/serve.mjs', import.meta.url)), 'utf8');
 
 test('pins the timer command names to the modes the supervisor dispatches', () => {
-  const promptsByModeSource = /const promptsByMode = \{([\s\S]*?)\n\}/.exec(serveScriptText)[1];
-  const dispatchedCommandNames = new Set([...promptsByModeSource.matchAll(/'\/glissa:([a-z-]+)/g)].map((match) => match[1]));
+  const dispatchedCommandNames = new Set(Object.values(promptsByMode).flatMap((prompt) => /^\/glissa:([a-z-]+)/.exec(prompt)?.[1] ?? []));
 
   assert.ok(dispatchedCommandNames.size > 0);
   assert.deepEqual(dispatchedCommandNames, commandNamesOnlyATimerDispatchStarts);

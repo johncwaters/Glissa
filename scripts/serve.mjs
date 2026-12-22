@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline'
 import { createConnection, createServer } from 'node:net'
 import { resolveGlissaStateDirectory } from './glissa-state-directory.mjs'
 import { isMainModule, runCommandLine } from './command-line.mjs'
+import { promptsByMode } from './dispatch-modes.mjs'
 import { readJsonFile, writeJsonFileAtomically } from './json-file.mjs'
 import { logEvent } from './log.mjs'
 import { isModuleEnabled, readGlissaConfig, resolveGlissaConfigDirectory } from './glissa-config.mjs'
@@ -41,13 +42,6 @@ const lifecycleTransitions = {
 }
 const unfinishedCommandStates = new Set(['queued', 'started'])
 const idleTurn = { phase: 'idle', dispatch: null, replyToolUseIds: [], failure: null, rejectedResetMs: null }
-const promptsByMode = {
-  hello: 'First start: follow the First start rule.',
-  surface: '/glissa:daily-brief surface ',
-  tasks: '/glissa:tasks due ',
-  watch: '/glissa:mail-watch ',
-  changelog: '/glissa:content changelog ',
-}
 
 function advanceLifecycle(lifecycle, eventName, details = {}) {
   const nextPhase = lifecycleTransitions[lifecycle.phase][eventName]
