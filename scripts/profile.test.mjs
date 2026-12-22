@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, open, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import { addUsageExitCode, nothingToDoExitCode } from './command-line.mjs'
@@ -167,6 +167,33 @@ test('expire moves past-until fields into the archive', async () => {
     const archiveText = await readFile(join(profileDirectory, '..', 'archive', 'work.md'), 'utf8')
     assert.equal(profileText, '---\nname: work\ndescription: Work facts\nupdated: 2026-12-01\n---\n')
     assert.equal(archiveText, '---\nname: work\ndescription: Expired facts moved out of the work profile.\nupdated: 2026-12-01\n---\n\n## archived 2026-12-01\n- Employer: Example Labs (stated 2026-09-09, until 2026-10-09)\n\n')
+  })
+})
+
+test('expire replaces the profile and its archive in one step, so a stop never leaves half a file', async () => {
+  await withTemporaryProfileDirectory(async (profileDirectory) => {
+    const profileText = profileFile({ fields: '- Employer: Example Labs (stated 2026-09-09, until 2026-10-09)' })
+    const archiveText = '---\nname: work\nupdated: 2026-09-01\n---\n\n## archived 2026-09-01\n- Employer: Earlier Labs (stated 2026-01-01, until 2026-08-31)\n\n'
+    const archiveDirectory = join(profileDirectory, '..', 'archive')
+    await writeProfile(profileDirectory, 'work.md', profileText)
+    await mkdir(archiveDirectory)
+    await writeFile(join(archiveDirectory, 'work.md'), archiveText)
+    const openedFiles = await Promise.all([profileDirectory, archiveDirectory].map((directory) => open(join(directory, 'work.md'))))
+    await expireProfiles({ profileDirectory, today: '2026-12-01' })
+    const textsSeenWhileOpen = await Promise.all(openedFiles.map((openedFile) => openedFile.readFile('utf8')))
+    await Promise.all(openedFiles.map((openedFile) => openedFile.close()))
+    assert.deepEqual(textsSeenWhileOpen, [profileText, archiveText])
+  })
+})
+
+test('expire clears the temporary files a stopped expiry left, which the memory snapshot refuses', async () => {
+  await withTemporaryProfileDirectory(async (profileDirectory) => {
+    const archiveDirectory = join(profileDirectory, '..', 'archive')
+    await writeProfile(profileDirectory, 'work.md', profileFile({ fields: '- Employer: Example Labs (stated 2026-09-09)' }))
+    await mkdir(archiveDirectory)
+    for (const directory of [profileDirectory, archiveDirectory]) await writeFile(join(directory, 'work.md.6ccf80b3-6342-4e08-b0be-3eb6c9dd918d.tmp'), '')
+    await expireProfiles({ profileDirectory, today: '2026-12-01' })
+    assert.deepEqual([await readdir(profileDirectory), await readdir(archiveDirectory)], [['work.md'], []])
   })
 })
 

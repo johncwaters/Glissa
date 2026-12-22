@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { chmod, lstat, mkdir, readFile, readlink, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readFile, readlink, realpath, rm, symlink, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -8,7 +8,7 @@ import { createConnection, createServer } from 'node:net'
 import { resolveGlissaConfigDirectory, resolveGlissaDataDirectory, resolveGlissaStateDirectory, resolveRepositoryPath } from '../lib/glissa-paths.mjs'
 import { isMainModule, runCommandLine } from './command-line.mjs'
 import { promptsByMode } from './dispatch-modes.mjs'
-import { readJsonFile, writeJsonFileAtomically } from './json-file.mjs'
+import { readJsonFile, writeJsonFileAtomically, writePrivateFileAtomically } from '../lib/json-file.mjs'
 import { logEvent } from './log.mjs'
 import { isModuleEnabled, readGlissaConfig } from './glissa-config.mjs'
 import { formatLocalTimestamp, getLocalDateAndMinutes, resolveOperatorTimeZone } from './operator-time-zone.mjs'
@@ -175,18 +175,6 @@ export function renderSystemPrompt({ config, runtimeText, personaText }) {
   })
   const modulesLine = `Modules on: ${modules.length > 0 ? modules.join('; ') : 'none'}.`.replace(/[\r\n]+/g, ' ')
   return `${identityLine}\n${modulesLine}\n\n${runtimeText.trim()}\n\n${personaText.trim()}\n`
-}
-
-async function writeLaunchFileAtomically(filePath, contents) {
-  const temporaryFilePath = `${filePath}.${process.pid}.tmp`
-  await writeFile(temporaryFilePath, contents, { mode: 0o600, flag: 'wx' })
-  try {
-    await rename(temporaryFilePath, filePath)
-  } finally {
-    await unlink(temporaryFilePath).catch((error) => {
-      if (error.code !== 'ENOENT') throw error
-    })
-  }
 }
 
 async function ensureScriptsSymlink(dataDirectory, packageRoot) {
@@ -421,8 +409,8 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
     await mkdir(launchDirectory, { recursive: true })
     const runtimeText = await readFile(join(packageRoot, 'prompts', 'runtime.md'), 'utf8')
     const personaText = await readPersonaText(configDirectory, packageRoot)
-    await writeLaunchFileAtomically(mcpConfigPath, `${JSON.stringify({ mcpServers: renderMcpServers(config, packageRoot) }, null, 2)}\n`)
-    await writeLaunchFileAtomically(systemPromptPath, renderSystemPrompt({ config, runtimeText, personaText }))
+    await writePrivateFileAtomically(mcpConfigPath, `${JSON.stringify({ mcpServers: renderMcpServers(config, packageRoot) }, null, 2)}\n`)
+    await writePrivateFileAtomically(systemPromptPath, renderSystemPrompt({ config, runtimeText, personaText }))
   } catch (error) {
     return failStartup(error.message)
   }

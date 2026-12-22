@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createLogFilePath } from '../scripts/fixture-test-helpers.mjs';
-import { readJsonFileSync } from '../scripts/json-file.mjs';
+import { readJsonFileSync } from '../lib/json-file.mjs';
 import { spawnLoggedNodeProcess } from '../scripts/process-test-helpers.mjs';
 
 const traceHookPath = fileURLToPath(new URL('./trace.mjs', import.meta.url));

@@ -18,7 +18,7 @@ import {
 import { listRecordedBufferDraftsAtSlot, markUntouchedBufferDraftEdit, readPlannedBufferPosts, readRecordedBufferDraft } from './buffer-draft-ledger.mjs';
 import { readHookPayload } from './hook-payload.mjs';
 import { readChatRecords } from '../scripts/chat-log.mjs';
-import { readJsonFileSync } from '../scripts/json-file.mjs';
+import { readJsonFileSync } from '../lib/json-file.mjs';
 import { logEvent } from '../scripts/log.mjs';
 import { createMemoryWriteInspector, resolveMemoryDirectory } from '../scripts/memory-check.mjs';
 import { isPlainObject } from '../lib/object-fields.mjs';

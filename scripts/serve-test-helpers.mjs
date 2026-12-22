@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { readLoggedEvents, readOptionalLines } from './file-test-helpers.mjs'
 import { withTemporaryDirectory } from './fixture-test-helpers.mjs'
-import { readJsonFile } from './json-file.mjs'
+import { readJsonFile } from '../lib/json-file.mjs'
 
 const serveScriptPath = fileURLToPath(new URL('./serve.mjs', import.meta.url))
 

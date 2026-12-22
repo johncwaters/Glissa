@@ -7,7 +7,7 @@ import { addUsageExitCode, isMainModule, nothingToDoExitCode, parseFlags, readPr
 import { expandHomePath, resolveDataPath, resolveGlissaConfigDirectory } from '../lib/glissa-paths.mjs'
 import { isPlainObject, validateStringFields } from '../lib/object-fields.mjs'
 import { readGlissaConfig } from './glissa-config.mjs'
-import { readJsonFile, withJsonFileLock, writeJsonFileAtomically } from './json-file.mjs'
+import { readJsonFile, withJsonFileLock, writeJsonFileAtomically } from '../lib/json-file.mjs'
 import { formatLocalTimestamp, getLocalDateAndMinutes } from './operator-time-zone.mjs'
 import { parseWhen } from './tasks.mjs'
 

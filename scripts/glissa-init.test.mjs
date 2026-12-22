@@ -6,7 +6,7 @@ import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { withTemporaryDirectory } from './fixture-test-helpers.mjs'
 import { captureTestCommand, executeTestCommand } from './process-test-helpers.mjs'
-import { readJsonFile } from './json-file.mjs'
+import { readJsonFile } from '../lib/json-file.mjs'
 import { resolveRepositoryPath } from '../lib/glissa-paths.mjs'
 
 const botToken = '123456:fixture-secret-token'

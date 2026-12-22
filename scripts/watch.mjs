@@ -1,7 +1,7 @@
 import { mkdir } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { addUsageExitCode, isMainModule, readProcessStandardInput, runCommandLine } from './command-line.mjs'
-import { readJsonFile, withJsonFileLock, writeJsonFileAtomically } from './json-file.mjs'
+import { readJsonFile, withJsonFileLock, writeJsonFileAtomically } from '../lib/json-file.mjs'
 import { isPlainObject } from '../lib/object-fields.mjs'
 import { resolveDataPath } from '../lib/glissa-paths.mjs'
 

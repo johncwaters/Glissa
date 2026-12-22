@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { readLoggedEvents } from './file-test-helpers.mjs'
 import { setTestEnvironment, withTemporaryDirectory } from './fixture-test-helpers.mjs'
-import { readJsonFile } from './json-file.mjs'
+import { readJsonFile } from '../lib/json-file.mjs'
 import { captureTestCommand } from './process-test-helpers.mjs'
 import {
   ambiguousExitCode,

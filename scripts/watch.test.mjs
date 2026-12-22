@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { addUsageExitCode } from './command-line.mjs'
 import { withTemporaryDirectory } from './fixture-test-helpers.mjs'
-import { readJsonFile } from './json-file.mjs'
+import { readJsonFile } from '../lib/json-file.mjs'
 import { executeTestCommand } from './process-test-helpers.mjs'
 import { runWatchCommand, watchStateFailureExitCode } from './watch.mjs'
 

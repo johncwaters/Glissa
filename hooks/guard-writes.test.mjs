@@ -12,7 +12,7 @@ import {
   createTemporaryDirectoryRemovedAfterTest,
   withTestEnvironment
 } from '../scripts/fixture-test-helpers.mjs';
-import { readJsonFileSync } from '../scripts/json-file.mjs';
+import { readJsonFileSync } from '../lib/json-file.mjs';
 import { spawnLoggedNodeProcess } from '../scripts/process-test-helpers.mjs';
 
 const guardHookPath = fileURLToPath(new URL('./guard-writes.mjs', import.meta.url));

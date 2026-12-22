@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
-import { randomInt, randomUUID } from 'node:crypto'
+import { randomInt } from 'node:crypto'
 import { constants } from 'node:fs'
-import { chmod, copyFile, lstat, mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, lstat, mkdir, readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { Writable } from 'node:stream'
@@ -9,7 +9,7 @@ import { stdin, stdout } from 'node:process'
 import { isMainModule, runCommandLine } from './command-line.mjs'
 import { resolveGlissaConfigDirectory, resolveGlissaDataDirectory, resolveGlissaStateDirectory, resolveRepositoryPath } from '../lib/glissa-paths.mjs'
 import { findConfigProblems, knownModuleNames } from './glissa-config.mjs'
-import { readJsonFile } from './json-file.mjs'
+import { readJsonFile, writePrivateFileAtomically } from '../lib/json-file.mjs'
 import { resolveGlissaDirectories } from './serve.mjs'
 
 const moduleSettingFields = {
@@ -50,18 +50,6 @@ async function readOptionalFile(filePath) {
 async function makePrivateDirectory(directoryPath) {
   await mkdir(directoryPath, { recursive: true, mode: 0o700 })
   await chmod(directoryPath, 0o700)
-}
-
-async function writePrivateFileAtomically(filePath, contents) {
-  const temporaryPath = `${filePath}.${randomUUID()}.tmp`
-  await writeFile(temporaryPath, contents, { mode: 0o600, flag: 'wx' })
-  try {
-    await rename(temporaryPath, filePath)
-  } finally {
-    await unlink(temporaryPath).catch((error) => {
-      if (error.code !== 'ENOENT') throw error
-    })
-  }
 }
 
 function jsonText(value) {

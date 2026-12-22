@@ -6,7 +6,7 @@ import { resolveGlissaStateDirectory } from '../lib/glissa-paths.mjs'
 import { isPlainObject, validateStringFields } from '../lib/object-fields.mjs'
 import { escapeReservedCharacters } from './brief-format.mjs'
 import { addUsageExitCode, isMainModule, nothingToDoExitCode, readProcessStandardInput, runCommandLine, unreadableStateExitCode } from './command-line.mjs'
-import { readJsonFile, withJsonFileLock, writeJsonFileAtomically } from './json-file.mjs'
+import { readJsonFile, withJsonFileLock, writeJsonFileAtomically } from '../lib/json-file.mjs'
 import { getLogFilePath, logEvent } from './log.mjs'
 
 export const usageExitCode = addUsageExitCode

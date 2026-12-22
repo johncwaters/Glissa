@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { logEvent } from './log.mjs';
 import { createLogFilePath, createTemporaryDirectory, withTestEnvironment } from './fixture-test-helpers.mjs';
 import { spawnLoggedNodeProcess } from './process-test-helpers.mjs';
-import { readJsonFileSync } from './json-file.mjs';
+import { readJsonFileSync } from '../lib/json-file.mjs';
 
 const logScriptPath = fileURLToPath(new URL('./log.mjs', import.meta.url));
 

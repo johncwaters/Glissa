@@ -1,9 +1,10 @@
-import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, stat } from 'node:fs/promises'
 import { basename, resolve } from 'node:path'
 import { isCalendarDate } from './calendar-date.mjs'
 import { addUsageExitCode, isMainModule, nothingToDoExitCode, parseFlags, runCommandLine } from './command-line.mjs'
 import { readFrontmatter } from './frontmatter.mjs'
 import { resolveDataPath } from '../lib/glissa-paths.mjs'
+import { removeInterruptedWrites, writePrivateFileAtomically } from '../lib/json-file.mjs'
 
 const notAskedWithinDays = 14
 const expireFailureExitCode = 1
@@ -246,8 +247,8 @@ async function expireProfileFile({ profileDirectory, archiveDirectory, profileFi
   const archiveFilePath = resolve(archiveDirectory, profileFileName)
   const archiveText = await readExistingArchiveText(archiveFilePath)
   await mkdir(archiveDirectory, { recursive: true })
-  await writeFile(archiveFilePath, archiveText ? appendArchivedLines(archiveText, today, expiredProfile.archivedLines) : createArchiveText(domain, today, expiredProfile.archivedLines))
-  await writeFile(profileFilePath, expiredProfile.text)
+  await writePrivateFileAtomically(archiveFilePath, archiveText ? appendArchivedLines(archiveText, today, expiredProfile.archivedLines) : createArchiveText(domain, today, expiredProfile.archivedLines))
+  await writePrivateFileAtomically(profileFilePath, expiredProfile.text)
   return expiredProfile.archivedLines.length
 }
 
@@ -324,6 +325,7 @@ async function expireContextFiles({ profileDirectory, today }) {
 export async function expireProfiles({ profileDirectory, today }) {
   const profileFileNames = await listMarkdownFileNames(profileDirectory)
   const archiveDirectory = resolve(profileDirectory, '..', 'archive')
+  await Promise.all([profileDirectory, archiveDirectory].map(removeInterruptedWrites))
   const archivedLinesByDomain = {}
   const failureMessagesByDomain = {}
   for (const profileFileName of profileFileNames) {

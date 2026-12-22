@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { addUsageExitCode, nothingToDoExitCode, unreadableStateExitCode } from './command-line.mjs'
 import { withTemporaryDirectory } from './fixture-test-helpers.mjs'
-import { readJsonFile } from './json-file.mjs'
+import { readJsonFile } from '../lib/json-file.mjs'
 import { captureTestCommand } from './process-test-helpers.mjs'
 import { getDueTasks, parseRelativeTime, parseWhen, runTaskCommand } from './tasks.mjs'
 

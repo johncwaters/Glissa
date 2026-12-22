@@ -1,7 +1,7 @@
 import { mkdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { getContentFilePath, getScheduledAt, hasChatShorthand } from '../scripts/content.mjs';
-import { readJsonFileSync, withJsonFileLock, writeJsonFileAtomically } from '../scripts/json-file.mjs';
+import { readJsonFileSync, withJsonFileLock, writeJsonFileAtomically } from '../lib/json-file.mjs';
 import { resolveGlissaStateDirectory } from '../lib/glissa-paths.mjs';
 import { isPlainObject } from '../lib/object-fields.mjs';
 

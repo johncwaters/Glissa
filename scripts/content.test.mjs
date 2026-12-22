@@ -7,7 +7,7 @@ import test from 'node:test'
 import { addUsageExitCode, nothingToDoExitCode, unreadableStateExitCode } from './command-line.mjs'
 import { getChangelogFilePath, getContentFilePath, getMissingReadiness, getScheduledAt, isChangelogPostDue, runContentCommand } from './content.mjs'
 import { withTemporaryDirectory } from './fixture-test-helpers.mjs'
-import { readJsonFile } from './json-file.mjs'
+import { readJsonFile } from '../lib/json-file.mjs'
 import { captureTestCommand } from './process-test-helpers.mjs'
 
 const scriptPath = new URL('./content.mjs', import.meta.url)
