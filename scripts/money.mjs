@@ -5,12 +5,12 @@ import { addUsageExitCode, isMainModule, readProcessStandardInput, runCommandLin
 import { getMoneyLedgerFilePath, resolveGlissaStateDirectory } from './glissa-state-directory.mjs'
 import { readJsonFile, withJsonFileLock, writeJsonFileAtomically } from './json-file.mjs'
 import { logEvent } from './log.mjs'
-import { addDays, addMonths, averageMonths, getPeriod, getWeekStart, measureBudget, payoffOrderNames, projectBalance, simulatePayoff, summarizeMonth } from './money-math.mjs'
+import { addDays, addMonths, averageMonths, classifyRecords, getPeriod, getWeekStart, maxMatchedDays, measureBudget, payoffOrderNames, projectBalance, simulatePayoff, summarizeMonth } from './money-math.mjs'
 import { isPlainObject } from './object-fields.mjs'
 import { getLocalDateAndMinutes, resolveOperatorTimeZone } from './operator-time-zone.mjs'
 import { getProfileDirectory } from './profile.mjs'
 import { readServeState, resolveServeStateFilePath } from './serve.mjs'
-import { connectToWallet, readWalletAccounts, readWalletTotals, requireSyncedWallet } from './wallet-client.mjs'
+import { connectToWallet, readWalletAccounts, readWalletRecords, requireSyncedWallet } from './wallet-client.mjs'
 
 const cashFlowMonths = 6
 const averagedMonths = 3
@@ -19,17 +19,20 @@ const raisedItemMemoryDays = 35
 const staleAfterMs = 3 * 86_400_000
 const checkWindow = { startMinutes: 8 * 60, endMinutes: 21 * 60 }
 const maxNameLength = 60
+const maxListedTransfers = 15
 const cashAccountTypes = new Set(['CurrentAccount', 'SavingAccount', 'Cash', 'General'])
 const listNameByKind = { budget: 'budgets', debt: 'debts', rule: 'rules' }
 const usageText = 'Usage: money.mjs sync | report | plan [--extra <amount>] [--order rate|balance] | set <budget|debt|rule> --stdin | remove <budget|debt|rule> <name>'
 
 function createEmptyLedger() {
-  return { budgets: [], debts: [], rules: [], accounts: [], monthRows: [], dayRows: [], snapshots: [], raised: [], lastSyncedAt: null, lastSyncedOn: null, firstFailedAt: null }
+  return { budgets: [], debts: [], rules: [], accounts: [], records: [], snapshots: [], raised: [], lastSyncedAt: null, lastSyncedOn: null, firstFailedAt: null }
 }
 
 async function readMoneyLedger(ledgerFilePath) {
   try {
-    return { ...createEmptyLedger(), ...(await readJsonFile(ledgerFilePath)) }
+    const savedFile = await readJsonFile(ledgerFilePath)
+    const savedLedger = Array.isArray(savedFile.records) ? savedFile : { ...savedFile, lastSyncedAt: null, lastSyncedOn: null }
+    return Object.fromEntries(Object.entries(createEmptyLedger()).map(([fieldName, emptyValue]) => [fieldName, savedLedger[fieldName] ?? emptyValue]))
   } catch (error) {
     if (error?.code === 'ENOENT') return createEmptyLedger()
     throw error
@@ -47,21 +50,14 @@ async function updateMoneyLedger(environment, changeLedger) {
   })
 }
 
-function readAmount(entry) {
-  const amount = entry['amount:sum']
-  if (typeof amount !== 'number' || !Number.isFinite(amount)) throw new Error('Wallet returned a total without an amount')
-  return amount
-}
-
-async function readWalletRows({ callWalletTool, dateFieldName, fromDate, untilDate, extraGroups }) {
-  const entries = await readWalletTotals(callWalletTool, { fromDate, untilDate, groupBy: [dateFieldName, 'category:name', ...extraGroups] })
-  return entries.map((entry) => ({
-    ...(dateFieldName === 'day' ? { day: entry.day.slice(0, 10) } : { month: entry.month.slice(0, 7) }),
-    category: entry['category:name'] ?? 'Unknown',
-    currency: entry.currency,
-    amount: readAmount(entry),
-    ...(extraGroups.length > 0 ? { recordType: entry.recordType, payee: entry.counterParty, accountId: entry.accountId } : {}),
-  }))
+function toLedgerRecord(record) {
+  const amount = record.amount?.value
+  if (typeof amount !== 'number' || !Number.isFinite(amount)) throw new Error('Wallet returned a record without an amount')
+  return {
+    id: record.id, day: record.recordDate.slice(0, 10), category: record.category?.name ?? 'Unknown', currency: record.amount.currencyCode, amount,
+    recordType: record.recordType, payee: record.counterParty ?? null, note: record.note ?? null, accountId: record.accountId,
+    isTransfer: Boolean(record.transfer), isPaired: record.transfer?.type === 'paired',
+  }
 }
 
 async function readWallet({ callWalletTool, today }) {
@@ -73,12 +69,8 @@ async function readWallet({ callWalletTool, today }) {
     id: account.id, name: account.name, type: account.accountType, currency: account.currencyCode, isArchived: account.archived === true,
     balance: account.balance?.currentBalance ?? null, newestRecordOn: account.recordStats?.recordDate?.max?.slice(0, 10) ?? null,
   }))
-  const monthRows = await readWalletRows({
-    callWalletTool, dateFieldName: 'month', fromDate: `${addMonths(thisMonth, -cashFlowMonths)}-01`, untilDate, extraGroups: ['recordType', 'counterParty', 'accountId'],
-  })
-  const lastMonthStart = `${addMonths(thisMonth, -1)}-01`
-  const dayRows = await readWalletRows({ callWalletTool, dateFieldName: 'day', fromDate: getWeekStart(lastMonthStart), untilDate, extraGroups: [] })
-  return { accounts, monthRows, dayRows }
+  const walletRecords = await readWalletRecords(callWalletTool, { fromDate: `${addMonths(thisMonth, -cashFlowMonths)}-01`, untilDate })
+  return { accounts, records: walletRecords.map(toLedgerRecord) }
 }
 
 function readDebtBalance(debt, accounts, today) {
@@ -110,7 +102,7 @@ function addSnapshot(ledger, today) {
 }
 
 function measureCurrentBudgets(ledger, today) {
-  return ledger.budgets.map((budget) => measureBudget(budget, ledger.dayRows, getPeriod(budget.period, today), today))
+  return ledger.budgets.map((budget) => measureBudget(budget, ledger.records, getPeriod(budget.period, today), today))
 }
 
 function listCurrentItemKeys(ledger, today) {
@@ -122,7 +114,7 @@ function listCurrentItemKeys(ledger, today) {
 }
 
 function listUnlinkedNames(ledger) {
-  const seenCategories = new Set([...ledger.monthRows, ...ledger.dayRows].map((row) => row.category.toLowerCase()))
+  const seenCategories = new Set(ledger.records.map((record) => record.category.toLowerCase()))
   const openAccountIds = new Set(ledger.accounts.filter((account) => !account.isArchived).map((account) => account.id))
   const namesOfUnseenCategories = ledger.budgets.flatMap((budget) =>
     budget.categories.filter((category) => !seenCategories.has(category.toLowerCase())).map((category) => `budget ${budget.name} category ${category}`)
@@ -224,14 +216,14 @@ const validateByKind = {
   },
   rule(rule) {
     requireChoice(rule, 'treatAs', ['transfer', 'spending', 'fixed', 'debt', 'income'])
-    requireOptional(rule, ['payee', 'category', 'account'], requireText)
-    if (!rule.payee && !rule.category && !rule.account) throw new Error('a rule needs a payee, category, or account')
+    requireOptional(rule, ['payee', 'note', 'category', 'account'], requireText)
+    if (!rule.payee && !rule.note && !rule.category && !rule.account) throw new Error('a rule needs a payee, note, category, or account')
   },
 }
 const fieldNamesByKind = {
   budget: ['name', 'amount', 'period', 'categories'],
   debt: ['name', 'kind', 'payment', 'ratePercent', 'balance', 'asOf', 'isEstimated', 'payee', 'walletAccount'],
-  rule: ['name', 'treatAs', 'payee', 'category', 'account'],
+  rule: ['name', 'treatAs', 'payee', 'note', 'category', 'account'],
 }
 
 function removeNamedEntry(entries, name) {
@@ -279,28 +271,46 @@ function formatMoney(amount) {
 }
 
 function describeCashFlow(label, summary) {
-  return `${label}: income ${formatMoney(summary.income)}, spending ${formatMoney(summary.spending)}, fixed bills ${formatMoney(summary.fixedBills)}, debt payments ${formatMoney(summary.debtPayments)}, net ${formatMoney(summary.net)}; not counted, unclassified transfers out ${formatMoney(summary.unclassifiedOut)}, in ${formatMoney(summary.unclassifiedIn)}`
+  return `${label}: income ${formatMoney(summary.income)}, spending ${formatMoney(summary.spending)} with ${formatMoney(summary.cash)} of it cash withdrawn, fixed bills ${formatMoney(summary.fixedBills)}, debt payments ${formatMoney(summary.debtPayments)}, net ${formatMoney(summary.net)}; not counted, unclassified transfers out ${formatMoney(summary.unclassifiedOut)}, in ${formatMoney(summary.unclassifiedIn)}`
 }
 
 function describeBudgets(ledger, today) {
   if (ledger.budgets.length === 0) return ['No budget is set.']
+  if (!ledger.lastSyncedOn) return ['Not measured, because Wallet records are not read yet.']
   return ledger.budgets.flatMap((budget) => {
     const currentPeriod = getPeriod(budget.period, today)
     const previousPeriod = getPeriod(budget.period, addDays(currentPeriod.start, -1))
     return [currentPeriod, previousPeriod].map((period) => {
-      const measured = measureBudget(budget, ledger.dayRows, period, today)
+      const measured = measureBudget(budget, ledger.records, period, today)
       return `${budget.name} ${period.start} to ${period.end}: spent ${formatMoney(measured.spent)} of ${formatMoney(measured.limit)}, left ${formatMoney(measured.left)}${period === currentPeriod ? `, ${measured.daysLeft} days after ${today}, ${measured.level}` : ''}`
     })
   })
 }
 
 function listCashFlow(ledger, today) {
-  const oldestRowMonth = ledger.monthRows.reduce((oldestMonth, row) => (row.month < oldestMonth ? row.month : oldestMonth), today.slice(0, 7))
-  const fullMonths = Array.from({ length: cashFlowMonths }, (_, monthIndex) => addMonths(today.slice(0, 7), monthIndex - cashFlowMonths)).filter((month) => month >= oldestRowMonth)
-  const summaries = fullMonths.map((month) => summarizeMonth(ledger.monthRows, month, ledger))
+  const oldestMonth = ledger.records.reduce((oldestDay, record) => (record.day < oldestDay ? record.day : oldestDay), today).slice(0, 7)
+  const fullMonths = Array.from({ length: cashFlowMonths }, (_, monthIndex) => addMonths(today.slice(0, 7), monthIndex - cashFlowMonths)).filter((month) => month >= oldestMonth)
+  const classifiedRecords = classifyRecords(ledger)
+  const summaries = fullMonths.map((month) => summarizeMonth(classifiedRecords, month))
   if (summaries.length === 0) return ['No full month is read yet.']
   const recentSummaries = summaries.slice(-averagedMonths)
   return [...summaries.map((summary) => describeCashFlow(summary.month, summary)), describeCashFlow(`Average of last ${recentSummaries.length} full months`, averageMonths(recentSummaries))]
+}
+
+function listTransfersToPlace(ledger, today) {
+  const accountNameById = new Map(ledger.accounts.map((account) => [account.id, account.name]))
+  const oldestDay = `${addMonths(today.slice(0, 7), -1)}-01`
+  const newestSettledDay = addDays(today, -maxMatchedDays)
+  const unplaced = classifyRecords(ledger).filter((record) => record.class === 'unclassified' && record.day >= oldestDay)
+  const transfers = unplaced.filter((record) => record.day < newestSettledDay).sort((firstRecord, secondRecord) => secondRecord.day.localeCompare(firstRecord.day))
+  const sumWhere = (isIncluded) => formatMoney(Math.abs(transfers.filter(isIncluded).reduce((total, record) => total + record.amount, 0)))
+  const waitingCount = unplaced.length - transfers.length
+  return [
+    ...(transfers.length > 0 ? [`${transfers.length} to place: out ${sumWhere((record) => record.amount < 0)}, in ${sumWhere((record) => record.amount > 0)}`] : []),
+    ...transfers.slice(0, maxListedTransfers).map((record) => `${record.day}: ${formatMoney(record.amount)}, ${accountNameById.get(record.accountId) ?? 'unknown account'}`),
+    ...(transfers.length > maxListedTransfers ? [`${transfers.length - maxListedTransfers} more not listed`] : []),
+    ...(waitingCount > 0 ? [`${waitingCount} newer than ${maxMatchedDays} days, may still match`] : []),
+  ]
 }
 
 function describeDebt(debt, ledger, today) {
@@ -335,14 +345,14 @@ function describePayoff(ledger, today, { extra, order }) {
 
 function describeAccounts(ledger) {
   const openAccounts = ledger.accounts.filter((account) => !account.isArchived)
-  const currencies = new Set([...ledger.monthRows, ...ledger.dayRows].map((row) => row.currency))
+  const currencies = new Set(ledger.records.map((record) => record.currency))
   const lines = openAccounts.map((account) => `${account.name}: ${account.balance === null ? 'no balance' : formatMoney(account.balance)}, newest record ${account.newestRecordOn ?? 'none'}`)
   if (currencies.size > 1) lines.push(`Totals mix currencies: ${[...currencies].join(', ')}`)
   return lines
 }
 
 function describeRules(ledger) {
-  return ledger.rules.map((rule) => `${rule.name}: ${[rule.payee, rule.category, rule.account].filter(Boolean).join(' / ')} counts as ${rule.treatAs}`)
+  return ledger.rules.map((rule) => `${rule.name}: ${[rule.payee, rule.note, rule.category, rule.account].filter(Boolean).join(' / ')} counts as ${rule.treatAs}`)
 }
 
 async function createReport(ledger, environment, today) {
@@ -352,6 +362,7 @@ async function createReport(ledger, environment, today) {
     ['Due now', pendingItems.map((item) => item.key)],
     [`Budgets as of ${readOn}`, describeBudgets(ledger, readOn)],
     ['Cash flow per full month', listCashFlow(ledger, readOn)],
+    ['Transfers to place, last month and this month', listTransfersToPlace(ledger, readOn)],
     ['Debts', ledger.debts.map((debt) => describeDebt(debt, ledger, today))],
     ['Payoff', describePayoff(ledger, today, { extra: 0, order: 'rate' })],
     ['Accounts', describeAccounts(ledger)],

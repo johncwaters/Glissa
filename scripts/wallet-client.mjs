@@ -4,9 +4,9 @@ import { join } from 'node:path'
 import { addDays, countDaysBetween } from './money-math.mjs'
 
 const walletEndpoint = 'https://mcp.wallet.budgetbakers.com'
-const walletReadToolNames = new Set(['get_client_profile', 'get_accounts', 'get_records_aggregation'])
+const walletReadToolNames = new Set(['get_client_profile', 'get_accounts', 'get_records'])
 const requestTimeoutMs = 30_000
-const totalsLimit = 200
+const recordsLimit = 200
 const accountsLimit = 20
 const maxAccountPages = 10
 
@@ -95,16 +95,16 @@ export async function readWalletAccounts(callWalletTool) {
   throw new Error('Wallet returned only part of the account list')
 }
 
-export async function readWalletTotals(callWalletTool, { fromDate, untilDate, groupBy }) {
-  const { entries, nextOffset } = await readListPage(callWalletTool, 'get_records_aggregation', {
-    recordDate: [`gte.${fromDate}`, `lt.${untilDate}`], groupBy, compute: ['amount:sum'], limit: totalsLimit, offset: 0,
-  }, 'results')
-  if (entries.length < totalsLimit && nextOffset === null) return entries
+export async function readWalletRecords(callWalletTool, { fromDate, untilDate }) {
+  const { entries, nextOffset } = await readListPage(callWalletTool, 'get_records', {
+    recordDate: [`gte.${fromDate}`, `lt.${untilDate}`], limit: recordsLimit, offset: 0,
+  }, 'records')
+  if (entries.length < recordsLimit && nextOffset === null) return entries
   const dayCount = countDaysBetween(fromDate, untilDate)
-  if (dayCount <= 1) throw new Error(`Wallet holds too many totals on ${fromDate}`)
+  if (dayCount <= 1) throw new Error(`Wallet holds too many records on ${fromDate}`)
   const middleDate = addDays(fromDate, Math.floor(dayCount / 2))
   return [
-    ...await readWalletTotals(callWalletTool, { fromDate, untilDate: middleDate, groupBy }),
-    ...await readWalletTotals(callWalletTool, { fromDate: middleDate, untilDate, groupBy }),
+    ...await readWalletRecords(callWalletTool, { fromDate, untilDate: middleDate }),
+    ...await readWalletRecords(callWalletTool, { fromDate: middleDate, untilDate }),
   ]
 }

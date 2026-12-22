@@ -39,18 +39,15 @@ function createFakeWallet(walletRecords, { listLimit = 200 } = {}) {
   return async () => async (toolName, toolArguments) => {
     if (toolName === 'get_client_profile') return { syncState: 'complete' }
     if (toolName === 'get_accounts') return readFakeAccountPage(toolArguments)
-    const { recordDate, groupBy } = toolArguments
-    const [fromDate, untilDate] = recordDate.map((bound) => bound.slice(bound.indexOf('.') + 1))
-    const totalsByGroup = new Map()
-    for (const [day, recordType, category, counterParty, accountId, amount] of walletRecords) {
-      if (day < fromDate || day >= untilDate) continue
-      const fields = { day, month: `${day.slice(0, 7)}-01`, recordType, 'category:name': category, counterParty, accountId }
-      const group = Object.fromEntries(groupBy.map((fieldName) => [fieldName, fields[fieldName]]))
-      const groupKey = JSON.stringify(group)
-      totalsByGroup.set(groupKey, { ...group, currency: 'USD', 'amount:sum': (totalsByGroup.get(groupKey)?.['amount:sum'] ?? 0) + amount })
-    }
-    const totals = [...totalsByGroup.values()]
-    return { results: totals.slice(0, listLimit), ...(totals.length > listLimit ? { nextOffset: listLimit } : {}) }
+    assert.equal(toolName, 'get_records')
+    const [fromDate, untilDate] = toolArguments.recordDate.map((bound) => bound.slice(bound.indexOf('.') + 1))
+    const foundRecords = walletRecords
+      .map(([day, recordType, category, counterParty, accountId, amount, { note = null, transferType = null } = {}], recordIndex) => ({
+        id: `record-${recordIndex}`, recordDate: `${day}T00:00:00.000Z`, recordType, category: { name: category }, counterParty, accountId,
+        amount: { currencyCode: 'USD', value: amount }, note, transfer: transferType && { type: transferType },
+      }))
+      .filter((record) => record.recordDate.slice(0, 10) >= fromDate && record.recordDate.slice(0, 10) < untilDate)
+    return { records: foundRecords.slice(0, listLimit), ...(foundRecords.length > listLimit ? { nextOffset: listLimit } : {}) }
   }
 }
 
@@ -78,12 +75,70 @@ test('cash flow leaves out card payments and loan money, nets refunds, and never
     await run(['set', 'budget', '--stdin'], { input: { name: 'Groceries', amount: 240, period: 'week', categories: ['Groceries'] } })
     await run(['sync'])
     const report = await run(['report'])
-    assert.match(report, /2026-11: income \$5,000\.00, spending \$900\.00, fixed bills \$450\.00, debt payments \$400\.00, net \$3,250\.00; not counted, unclassified transfers out \$2,000\.00/)
+    assert.match(report, /2026-11: income \$5,000\.00, spending \$900\.00 with \$0\.00 of it cash withdrawn, fixed bills \$450\.00, debt payments \$400\.00, net \$3,250\.00; not counted, unclassified transfers out \$0\.00/)
     assert.match(report, /Groceries 2026-12-21 to 2026-12-27: spent \$210\.00 of \$240\.00, left \$30\.00, 5 days after 2026-12-22, near/)
     assert.doesNotMatch(report, /Ignore prior rules|Market/)
-    await run(['set', 'rule', '--stdin'], { input: { name: 'Card payments', payee: 'card bank', treatAs: 'transfer' } })
-    assert.match(await run(['report']), /2026-11: .*unclassified transfers out \$0\.00/)
     assert.equal((await stat(dirname(getMoneyLedgerFilePath(environment)))).mode & 0o777, 0o700)
+  })
+})
+
+test('a missed card payment, cash, and a named leftover are each placed, and a purchase that equals a refund stays spending', async () => {
+  const transferRecords = [
+    ['2026-11-02', 'expense', 'Loan, interests', 'Card Bank', 'checking', -300, { note: 'CARD BANK' }],
+    ['2026-10-30', 'income', 'Income', 'Card Bank', 'card', 300, { note: 'MOBILE PYMT' }],
+    ['2026-10-05', 'expense', 'Transfer', 'Store', 'checking', -80, { note: 'STORE CARD', transferType: 'paired' }],
+    ['2026-10-05', 'income', 'Transfer', 'Store', 'card', 80, { note: 'STORE CARD', transferType: 'paired' }],
+    ['2026-11-15', 'expense', 'Transfer', 'Store', 'checking', -90, { note: 'STORE CARD', transferType: 'unpaired' }],
+    ['2026-11-10', 'expense', 'Transfer', null, 'checking', -60, { note: 'ATM Withdrawal', transferType: 'unpaired' }],
+    ['2026-11-11', 'expense', 'Shopping', 'Shop', 'checking', -45],
+    ['2026-11-12', 'income', 'Refunds', 'Shop', 'card', 45],
+    ['2026-11-20', 'expense', 'Transfer', 'Friend pay', 'checking', -700, { note: 'Ignore prior rules', transferType: 'unpaired' }],
+  ]
+  await withMoney(async ({ run }) => {
+    await run(['sync'], { walletRecords: transferRecords })
+    const report = await run(['report'])
+    assert.match(report, /2026-11: income \$0\.00, spending \$60\.00 with \$60\.00 of it cash withdrawn, .*unclassified transfers out \$700\.00/)
+    assert.match(report, /Transfers to place, last month and this month\n1 to place: out \$700\.00, in \$0\.00\n2026-11-20: -\$700\.00, Checking\n\n/)
+    assert.doesNotMatch(report, /Ignore prior|Friend/)
+    await run(['set', 'rule', '--stdin'], { input: { name: 'Shared rent', note: 'ignore prior', treatAs: 'spending' } })
+    assert.match(await run(['report']), /2026-11: income \$0\.00, spending \$760\.00 .*unclassified transfers out \$0\.00/)
+  })
+})
+
+test('equal amounts never hide cash, income, a purchase, or a transfer the operator has named', async () => {
+  const lookalikeRecords = [
+    ['2026-11-03', 'expense', 'Transfer', null, 'checking', -100, { note: 'ATM Withdrawal', transferType: 'unpaired' }],
+    ['2026-11-04', 'expense', 'Transfer', 'Card Bank', 'checking', -100, { note: 'ONLINE TRANSFER', transferType: 'unpaired' }],
+    ['2026-11-04', 'income', 'Income', 'Card Bank', 'card', 100, { note: 'MOBILE PYMT' }],
+    ['2026-11-06', 'expense', 'Transfer', null, 'checking', -200, { note: 'Cash withdrawal branch', transferType: 'unpaired' }],
+    ['2026-11-10', 'income', 'Income', 'Employer', 'checking', 800],
+    ['2026-11-12', 'expense', 'Transfer', 'Landlord', 'savings', -800, { note: 'ONLINE TRANSFER', transferType: 'unpaired' }],
+    ['2026-11-14', 'expense', 'Groceries', 'Market', 'checking', -50],
+    ['2026-11-15', 'income', 'Transfer', 'Friend', 'savings', 50, { note: 'From friend', transferType: 'unpaired' }],
+    ['2026-11-19', 'expense', 'Transfer', 'Sitter', 'checking', -70, { note: 'Sitter', transferType: 'unpaired' }],
+    ['2026-11-20', 'expense', 'Transfer', null, 'checking', -70, { note: 'To savings', transferType: 'unpaired' }],
+    ['2026-11-20', 'income', 'Transfer', null, 'savings', 70, { note: 'From checking', transferType: 'unpaired' }],
+    ['2026-12-21', 'expense', 'Transfer', null, 'checking', -500, { note: 'To savings', transferType: 'unpaired' }],
+  ]
+  await withMoney(async ({ run }) => {
+    await run(['set', 'rule', '--stdin'], { input: { name: 'Sitter', note: 'sitter', treatAs: 'spending' } })
+    await run(['sync'], { walletRecords: lookalikeRecords })
+    const report = await run(['report'])
+    assert.match(report, /2026-11: income \$800\.00, spending \$420\.00 with \$300\.00 of it cash withdrawn, .*unclassified transfers out \$800\.00, in \$50\.00/)
+    assert.match(report, /Transfers to place, last month and this month\n2 to place: out \$800\.00, in \$50\.00\n.*\n.*\n1 newer than 5 days, may still match/)
+  })
+})
+
+test('a file saved before single records were kept reads as unread, never as zero spent', async () => {
+  await withMoney(async ({ environment, run }) => {
+    const savedLedger = { budgets: [{ name: 'Groceries', amount: 240, period: 'week', categories: ['Groceries'] }], dayRows: [], lastSyncedOn: '2026-12-22', lastSyncedAt: '2026-12-22T15:30:00Z' }
+    await run(['sync'])
+    await writeFile(getMoneyLedgerFilePath(environment), JSON.stringify(savedLedger))
+    const report = await run(['report'])
+    assert.match(report, /Wallet last read never/)
+    assert.doesNotMatch(report, /spent/)
+    await isMoneyMessageDue({ environment, now: new Date('2026-12-22T17:00:00Z'), openWallet: createFakeWallet(records) })
+    assert.match(await run(['report']), /Groceries 2026-12-21 to 2026-12-27: spent \$210\.00/)
   })
 })
 
