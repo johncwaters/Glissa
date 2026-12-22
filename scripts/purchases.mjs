@@ -1,12 +1,10 @@
 import { addDays, countDaysBetween } from '../lib/calendar-date.mjs'
-import { classifyRecords, findMedian, formatMoney } from './money-math.mjs'
+import { averageMonthDays, chargeClasses, classifyRecords, findMedian, formatMoney } from './money-math.mjs'
 
-export const minPurchaseDays = 3
-const averageMonthDays = 30.44
+const minPurchaseDays = 3
 const maxListedPurchases = 5
 const maxDaysUntilCharge = 14
 const maxDaysChargedBeforeMail = 2
-const chargeClasses = new Set(['spending', 'fixed'])
 
 export function toMatchText(text) {
   return ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()}`
@@ -77,7 +75,7 @@ function describeOrdersWithoutCharge(ledger) {
   })
 }
 
-export function forecastStaple(staple, purchases) {
+function forecastStaple(staple, purchases) {
   const matchTexts = staple.words.map(toMatchText)
   const matchedPurchases = purchases.filter(({ name }) => matchTexts.some((matchText) => toMatchText(name).includes(matchText)))
   const purchasesByDay = Map.groupBy(matchedPurchases, ({ day }) => day)

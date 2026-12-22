@@ -16,6 +16,18 @@
     {
       "name": "gmail",
       "definition": "The mail service Glissa reads and triages, and writes only drafts and labels to."
+    },
+    {
+      "name": "staple",
+      "definition": "A household item the operator names to be forecast, matched to purchases by the words its packages carry."
+    },
+    {
+      "name": "order mail",
+      "definition": "A store's confirmation, shipping, or refund mail that code reads into items; mail that only looks like one is not order mail."
+    },
+    {
+      "name": "repeating charge",
+      "definition": "Wallet charges from one seller at a steady gap, listed with the next expected date."
     }
   ]
 }

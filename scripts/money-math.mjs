@@ -4,6 +4,8 @@ const nearLimitShare = 0.8
 const maxPayoffMonths = 600
 const settledBalance = 0.005
 export const maxMatchedDays = 5
+export const averageMonthDays = 30.44
+export const chargeClasses = new Set(['spending', 'fixed'])
 
 export function addMonths(calendarMonth, monthCount) {
   const [year, month] = calendarMonth.split('-').map(Number)
@@ -57,7 +59,7 @@ function getBudgetLevel(limit, spent, daysLeft) {
   return 'quiet'
 }
 
-function matchesRule(rule, row) {
+export function matchesRule(rule, row) {
   if (rule.payee && !(row.payee ?? '').toLowerCase().includes(rule.payee.toLowerCase())) return false
   if (rule.note && !(row.note ?? '').toLowerCase().includes(rule.note.toLowerCase())) return false
   if (rule.category && !isSameText(rule.category, row.category)) return false

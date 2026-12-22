@@ -3,36 +3,34 @@ import { dirname, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { addUsageExitCode, isMainModule, readProcessStandardInput, runCommandLine } from './command-line.mjs'
 import { getMoneyLedgerFilePath, resolveGlissaStateDirectory } from '../lib/glissa-paths.mjs'
-import { isPlainObject } from '../lib/object-fields.mjs'
 import { readJsonFile, withJsonFileLock, writeJsonFileAtomically } from '../lib/json-file.mjs'
 import { logEvent } from './log.mjs'
+import { addEntry, listNameByKind, parseEntry, removeEntry, requireChoice } from './money-entries.mjs'
 import { addMonths, averageMonths, classifyRecords, formatMoney, getPeriod, getWeekStart, maxMatchedDays, measureBudget, payoffOrderNames, projectBalance, simulatePayoff, summarizeMonth } from './money-math.mjs'
-import { addDays, isCalendarDate } from '../lib/calendar-date.mjs'
+import { addDays } from '../lib/calendar-date.mjs'
 import { getLocalDateAndMinutes } from '../lib/time-zone.mjs'
 import { resolveOperatorTimeZone } from './operator-time-zone.mjs'
 import { addOrderMails, createEmptyOrderMail, describeOrderMail, dropMailReadByOlderParser, isOrderMailDue, readOrderMails } from './order-mail.mjs'
 import { getProfileDirectory } from './profile.mjs'
-import { describeSimilarPurchases, describeStaples, getPurchaseName, toMatchText } from './purchases.mjs'
+import { describeSimilarPurchases, describeStaples } from './purchases.mjs'
+import { describeRepeatingCharges } from './repeating-charges.mjs'
 import { readServeState, resolveServeStateFilePath } from './serve.mjs'
 import { connectToWallet, readWalletAccounts, readWalletRecords, requireSyncedWallet } from './wallet-client.mjs'
 
 const cashFlowMonths = 6
+const historyMonths = 27
 const averagedMonths = 3
 const dailySnapshotDays = 180
 const raisedItemMemoryDays = 35
 const staleAfterMs = 3 * 86_400_000
 const checkWindow = { startMinutes: 8 * 60, endMinutes: 21 * 60 }
-const maxNameLength = 60
 const maxListedTransfers = 15
-const minMatchWordLength = 3
-const maxReceiptItems = 100
-const maxItemQuantity = 999
 const cashAccountTypes = new Set(['CurrentAccount', 'SavingAccount', 'Cash', 'General'])
-const listNameByKind = { budget: 'budgets', debt: 'debts', rule: 'rules', staple: 'staples', purchase: 'purchases' }
-const usageText = 'Usage: money.mjs sync | report | plan [--extra <amount>] [--order rate|balance] | set <budget|debt|rule|staple|purchase> --stdin | remove <budget|debt|rule|staple|purchase> <name>'
+const kindNames = Object.keys(listNameByKind).join('|')
+const usageText = `Usage: money.mjs sync | report | plan [--extra <amount>] [--order rate|balance] | set <${kindNames}> --stdin | remove <${kindNames}> <name>`
 
 function createEmptyLedger() {
-  return { budgets: [], debts: [], rules: [], accounts: [], records: [], snapshots: [], raised: [], lastSyncedAt: null, lastSyncedOn: null, firstFailedAt: null }
+  return { budgets: [], debts: [], rules: [], repeats: [], accounts: [], records: [], history: { readOn: null, triedOn: null, records: [] }, snapshots: [], raised: [], lastSyncedAt: null, lastSyncedOn: null, firstFailedAt: null }
 }
 
 function createEmptyPurchaseFile() {
@@ -85,17 +83,22 @@ function toLedgerRecord(record) {
   }
 }
 
-async function readWallet({ callWalletTool, today }) {
-  const thisMonth = today.slice(0, 7)
-  const untilDate = addDays(today, 1)
+function getMonthStart(calendarDate, monthsBack) {
+  return `${addMonths(calendarDate.slice(0, 7), -monthsBack)}-01`
+}
+
+async function readLedgerRecords(callWalletTool, today, monthsBack) {
+  return (await readWalletRecords(callWalletTool, { fromDate: getMonthStart(today, monthsBack), untilDate: addDays(today, 1) })).map(toLedgerRecord)
+}
+
+async function readWallet(callWalletTool, today) {
   await requireSyncedWallet(callWalletTool)
   const accountEntries = await readWalletAccounts(callWalletTool)
   const accounts = accountEntries.map((account) => ({
     id: account.id, name: account.name, type: account.accountType, currency: account.currencyCode, isArchived: account.archived === true,
     balance: account.balance?.currentBalance ?? null, newestRecordOn: account.recordStats?.recordDate?.max?.slice(0, 10) ?? null,
   }))
-  const walletRecords = await readWalletRecords(callWalletTool, { fromDate: `${addMonths(thisMonth, -cashFlowMonths)}-01`, untilDate })
-  return { accounts, records: walletRecords.map(toLedgerRecord) }
+  return { accounts, records: await readLedgerRecords(callWalletTool, today, cashFlowMonths) }
 }
 
 function readDebtBalance(debt, accounts, today) {
@@ -164,11 +167,25 @@ function getToday(environment, now) {
 
 export async function syncMoney({ environment = process.env, now = new Date(), openWallet = connectToWallet } = {}) {
   const today = getToday(environment, now)
-  const wallet = await readWallet({ callWalletTool: await openWallet(), today })
-  return updateMoneyLedger(environment, (ledger) => {
-    const syncedLedger = { ...ledger, ...wallet, lastSyncedAt: now.toISOString(), lastSyncedOn: today, firstFailedAt: null }
-    return { ...syncedLedger, snapshots: addSnapshot(syncedLedger, today), raised: raiseItems(syncedLedger, today, now) }
+  const callWalletTool = await openWallet()
+  const wallet = await readWallet(callWalletTool, today)
+  const syncedLedger = await updateMoneyLedger(environment, (ledger) => {
+    const updatedLedger = { ...ledger, ...wallet, lastSyncedAt: now.toISOString(), lastSyncedOn: today, firstFailedAt: null }
+    return { ...updatedLedger, snapshots: addSnapshot(updatedLedger, today), raised: raiseItems(updatedLedger, today, now) }
   })
+  const { readOn, triedOn } = syncedLedger.history
+  if (triedOn === today || readOn?.slice(0, 7) === today.slice(0, 7)) return syncedLedger
+  return syncHistory({ environment, callWalletTool, today })
+}
+
+async function syncHistory({ environment, callWalletTool, today }) {
+  let readHistory = { triedOn: today }
+  try {
+    readHistory = { triedOn: today, readOn: today, records: await readLedgerRecords(callWalletTool, today, historyMonths) }
+  } catch (error) {
+    logEvent('money', 'history_failed', { reason: error?.name === 'TimeoutError' ? 'timeout' : String(error?.message ?? 'unknown') })
+  }
+  return updateMoneyLedger(environment, (ledger) => ({ ...ledger, history: { ...ledger.history, ...readHistory } }))
 }
 
 async function syncOrderMail({ environment, now }) {
@@ -210,118 +227,6 @@ export async function isMoneyMessageDue({ environment = process.env, now = new D
   }
   if (isOrderMailDue(ledger, today)) ledger = await syncOrderMail({ environment, now })
   return (await listPendingItems(ledger, environment)).length > 0
-}
-
-function requireText(entry, fieldName) {
-  const text = entry[fieldName]
-  if (typeof text !== 'string' || text.trim().length === 0 || text.length > maxNameLength || /[\r\n]/.test(text)) throw new Error(`${fieldName} must be one line of 1 to ${maxNameLength} characters`)
-}
-
-function requireAmount(entry, fieldName) {
-  if (typeof entry[fieldName] !== 'number' || !Number.isFinite(entry[fieldName]) || entry[fieldName] < 0) throw new Error(`${fieldName} must be a number of 0 or more`)
-}
-
-function requireChoice(entry, fieldName, choices) {
-  if (!choices.includes(entry[fieldName])) throw new Error(`${fieldName} must be one of ${choices.join(', ')}`)
-}
-
-function requireOptional(entry, fieldNames, requireField) {
-  for (const fieldName of fieldNames) {
-    if (entry[fieldName] !== undefined) requireField(entry, fieldName)
-  }
-}
-
-const validateByKind = {
-  budget(budget) {
-    requireAmount(budget, 'amount')
-    requireChoice(budget, 'period', ['week', 'month'])
-    if (!Array.isArray(budget.categories) || budget.categories.length === 0) throw new Error('categories must list at least one Wallet category')
-    budget.categories.forEach((category) => requireText({ category }, 'category'))
-  },
-  debt(debt) {
-    requireChoice(debt, 'kind', ['payoff', 'fixed'])
-    requireAmount(debt, 'payment')
-    requireOptional(debt, ['ratePercent', 'balance'], requireAmount)
-    requireOptional(debt, ['payee', 'walletAccount'], requireText)
-    if (debt.isEstimated !== undefined && typeof debt.isEstimated !== 'boolean') throw new Error('isEstimated must be true or false')
-    if (debt.balance !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(debt.asOf ?? '')) throw new Error('a stated balance needs asOf as YYYY-MM-DD')
-  },
-  rule(rule) {
-    requireChoice(rule, 'treatAs', ['transfer', 'spending', 'fixed', 'debt', 'income'])
-    requireOptional(rule, ['payee', 'note', 'category', 'account'], requireText)
-    if (!rule.payee && !rule.note && !rule.category && !rule.account) throw new Error('a rule needs a payee, note, category, or account')
-  },
-  staple(staple) {
-    if (!Array.isArray(staple.words) || staple.words.length === 0) throw new Error('words must list at least one wording a product name carries')
-    for (const word of staple.words) {
-      requireText({ word }, 'word')
-      if (toMatchText(word).trim().length < minMatchWordLength) throw new Error(`each of words needs ${minMatchWordLength} letters or more`)
-    }
-  },
-  purchase(purchase, today) {
-    requireText(purchase, 'store')
-    requireAmount(purchase, 'total')
-    if (!isCalendarDate(purchase.day) || purchase.day > today) throw new Error('day must be YYYY-MM-DD, today or earlier')
-    if (!Array.isArray(purchase.items) || purchase.items.length === 0 || purchase.items.length > maxReceiptItems) throw new Error(`items must list 1 to ${maxReceiptItems} items`)
-    for (const item of purchase.items) {
-      if (!isPlainObject(item) || Object.keys(item).some((fieldName) => !['name', 'quantity', 'price'].includes(fieldName))) throw new Error('each item has a name, a quantity, and a price when it is known')
-      requireText(item, 'name')
-      if (!Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > maxItemQuantity) throw new Error(`quantity must be a whole number from 1 to ${maxItemQuantity}`)
-      requireOptional(item, ['price'], requireAmount)
-    }
-  },
-}
-const fieldNamesByKind = {
-  budget: ['name', 'amount', 'period', 'categories'],
-  debt: ['name', 'kind', 'payment', 'ratePercent', 'balance', 'asOf', 'isEstimated', 'payee', 'walletAccount'],
-  rule: ['name', 'treatAs', 'payee', 'note', 'category', 'account'],
-  staple: ['name', 'words'],
-  purchase: ['store', 'day', 'total', 'items'],
-}
-
-function removeNamedEntry(entries, name) {
-  return entries.filter((entry) => entry.name.toLowerCase() !== name.toLowerCase())
-}
-
-function linkAccount(kind, input, accounts) {
-  const nameFieldName = { debt: 'walletAccount', rule: 'account' }[kind]
-  const idFieldName = { debt: 'walletAccountId', rule: 'accountId' }[kind]
-  const accountName = input[nameFieldName]
-  if (nameFieldName === undefined || accountName === undefined) return {}
-  if (accountName === null) return { [idFieldName]: null }
-  const matchedAccounts = accounts.filter((account) => !account.isArchived && account.name.toLowerCase() === String(accountName).toLowerCase())
-  if (matchedAccounts.length !== 1) throw new Error(`${matchedAccounts.length} open Wallet accounts are named ${accountName}; run sync first, then use one name from the report's Accounts`)
-  return { [idFieldName]: matchedAccounts[0].id }
-}
-
-async function setEntry({ kind, inputText, environment, today }) {
-  const input = JSON.parse(inputText)
-  if (!isPlainObject(input)) throw new Error('Standard input must be one JSON object')
-  const unknownFieldNames = Object.keys(input).filter((fieldName) => !fieldNamesByKind[kind].includes(fieldName))
-  if (unknownFieldNames.length > 0) throw new Error(`Unknown ${kind} fields: ${unknownFieldNames.join(', ')}`)
-  if (kind === 'purchase') {
-    validateByKind.purchase(input, today)
-    input.name = getPurchaseName(input)
-  }
-  requireText(input, 'name')
-  if (kind === 'debt' && typeof input.balance === 'number') input.asOf ??= today
-  const listName = listNameByKind[kind]
-  const updatedLedger = await updateMoneyLedger(environment, (ledger) => {
-    const savedEntry = ledger[listName].find((entry) => entry.name.toLowerCase() === input.name.toLowerCase())
-    const mergedEntry = Object.fromEntries(Object.entries({ ...savedEntry, ...input, ...linkAccount(kind, input, ledger.accounts) }).filter(([, value]) => value !== null))
-    validateByKind[kind](mergedEntry, today)
-    return { ...ledger, [listName]: [...removeNamedEntry(ledger[listName], input.name), mergedEntry] }
-  })
-  return `Saved the ${kind} ${input.name}.${kind === 'purchase' ? describeSimilarPurchases(updatedLedger, input) : ''}`
-}
-
-async function removeEntry({ kind, name, environment }) {
-  const listName = listNameByKind[kind]
-  await updateMoneyLedger(environment, (ledger) => {
-    const remainingEntries = removeNamedEntry(ledger[listName], name)
-    if (remainingEntries.length === ledger[listName].length) throw new Error(`No ${kind} is named ${name}`)
-    return { ...ledger, [listName]: remainingEntries }
-  })
 }
 
 function describeCashFlow(label, summary) {
@@ -409,6 +314,14 @@ function describeRules(ledger) {
   return ledger.rules.map((rule) => `${rule.name}: ${[rule.payee, rule.note, rule.category, rule.account].filter(Boolean).join(' / ')} counts as ${rule.treatAs}`)
 }
 
+function listRepeatingCharges(ledger, readOn) {
+  if (!ledger.lastSyncedOn) return []
+  const recentStart = getMonthStart(ledger.lastSyncedOn, cashFlowMonths)
+  const records = [...ledger.history.records.filter(({ day }) => day < recentStart), ...ledger.records]
+  const repeatLines = describeRepeatingCharges({ ...ledger, records }, readOn)
+  return [...(repeatLines.length > 0 ? repeatLines : ['No charge repeats yet.']), `Charges older than ${recentStart} last read: ${ledger.history.readOn ?? 'never, so no yearly charge is listed'}`]
+}
+
 async function createReport(ledger, environment, today) {
   const pendingItems = await listPendingItems(ledger, environment)
   const readOn = ledger.lastSyncedOn ?? today
@@ -419,6 +332,7 @@ async function createReport(ledger, environment, today) {
     ['Transfers to place, last month and this month', listTransfersToPlace(ledger, readOn)],
     ['Debts', ledger.debts.map((debt) => describeDebt(debt, ledger, today))],
     ['Payoff', describePayoff(ledger, today, { extra: 0, order: 'rate' })],
+    ['Repeating charges', listRepeatingCharges(ledger, readOn)],
     ['Staples', [...describeStaples(ledger, today), ...describeOrderMail(ledger)]],
     ['Accounts', describeAccounts(ledger)],
     ['Rules', describeRules(ledger)],
@@ -448,11 +362,13 @@ const runByCommandName = {
   },
   async set({ environment, today, restArguments: [kind, flagName], readStandardInput }) {
     if (!Object.hasOwn(listNameByKind, kind ?? '') || flagName !== '--stdin') return null
-    return setEntry({ kind, inputText: await readStandardInput(), environment, today })
+    const input = parseEntry({ kind, inputText: await readStandardInput(), today })
+    const ledger = await updateMoneyLedger(environment, (savedLedger) => addEntry(savedLedger, { kind, input, today }))
+    return `Saved the ${kind} ${input.name}.${kind === 'purchase' ? describeSimilarPurchases(ledger, input) : ''}`
   },
   async remove({ environment, restArguments: [kind, name] }) {
     if (!Object.hasOwn(listNameByKind, kind ?? '') || !name) return null
-    await removeEntry({ kind, name, environment })
+    await updateMoneyLedger(environment, (savedLedger) => removeEntry(savedLedger, { kind, name }))
     return `Removed the ${kind}.`
   },
 }

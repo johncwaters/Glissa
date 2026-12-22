@@ -214,3 +214,42 @@ test('a payoff plan rolls each cleared payment onto the next debt and names a de
   assert.deepEqual(plan.payoffs, [{ name: 'High rate', month: '2027-04' }, { name: 'Low rate', month: '2027-06' }])
   assert.deepEqual(simulatePayoff([{ name: 'Card', balance: 1000, payment: 10, ratePercent: 30 }], { startMonth: '2026-12' }).neverPaidOff, ['Card'])
 })
+
+test('repeating charges are listed with a next date by saved name only, and older charges change no other figure', async () => {
+  const chargeOf = (day, payee, amount, details) => [day, 'expense', 'Digital', payee, 'card', amount, details]
+  const cardPaymentOf = (day, amount) => [day, 'expense', 'Transfer', null, 'checking', amount, { note: 'STORE CARD' }]
+  const recentCharges = [
+    ...['2026-09-20', '2026-10-20', '2026-11-16', '2026-12-19'].map((day, dayIndex) => chargeOf(day, 'Video', -15.99, { note: `PLAN P${dayIndex}A9F` })),
+    ...['2026-07-05', '2026-08-04', '2026-09-03', '2026-10-03'].map((day) => chargeOf(day, 'Cancelled Gym', -40)),
+    ...['2026-10-01', '2026-10-04', '2026-11-28', '2026-12-05'].map((day, dayIndex) => chargeOf(day, 'Corner Shop', -10 - dayIndex)),
+    ...['2026-10-10', '2026-11-09', '2026-12-09'].map((day, dayIndex) => chargeOf(day, 'Power Company', [-80, -80, -95][dayIndex])),
+    chargeOf('2026-10-15', 'Cloud Storage', -109),
+    cardPaymentOf('2026-11-15', -90),
+  ]
+  const olderCharges = [
+    chargeOf('2025-10-14', 'Cloud Storage', -99), chargeOf('2025-10-20', 'Corner Shop', -500),
+    cardPaymentOf('2026-03-05', -60), ['2026-03-05', 'income', 'Transfer', null, 'card', 60],
+  ]
+  const dropRepeats = (report) => report.replace(/\nRepeating charges\n[^]*?\n\n/, '\n')
+  await withMoney(async ({ run }) => {
+    await run(['set', 'budget', '--stdin'], { input: { name: 'Digital', amount: 40, period: 'month', categories: ['Digital'] } })
+    await run(['set', 'repeat', '--stdin'], { input: { name: 'Films', payee: 'video', note: 'plan' } })
+    await run(['sync'], { walletRecords: [...recentCharges, chargeOf('2025-10-14', 'Cloud Storage', null)] })
+    const reportWithoutHistory = await run(['report'])
+    assert.match(reportWithoutHistory, /Digital 2026-12-01 to 2026-12-31: spent \$123\.99 of \$40\.00/)
+    assert.match(reportWithoutHistory, /1 to place: out \$90\.00/)
+    assert.match(reportWithoutHistory, /Charges older than 2026-06-01 last read: never, so no yearly charge is listed/)
+
+    await run(['sync'], { now: new Date('2026-12-23T17:00:00Z'), walletRecords: [...recentCharges, ...olderCharges] })
+    await run(['sync'], { walletRecords: recentCharges })
+    const report = await run(['report'])
+    assert.match(report, new RegExp(['Repeating charges',
+      'unnamed: \\$95\\.00 every 30 days, last 2026-12-09, next about 2027-01-08, Card',
+      'Films: \\$15\\.99 every 30 days, last 2026-12-19, next about 2027-01-18, Card',
+      'unnamed: \\$109\\.00 every 366 days, last 2026-10-15, next about 2027-10-16, Card',
+      'All repeating charges at their latest amounts: about \\$121\\.68 a month',
+      'Charges older than 2026-06-01 last read: 2026-12-23\\n'].join('\\n')))
+    assert.equal(dropRepeats(report), dropRepeats(reportWithoutHistory))
+    assert.doesNotMatch(report, /Video|PLAN|Gym|Corner|Power|Cloud/)
+  })
+})
