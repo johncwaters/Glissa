@@ -3,6 +3,7 @@ import { classifyRecords, findMedian, formatMoney } from './money-math.mjs'
 
 export const minPurchaseDays = 3
 const averageMonthDays = 30.44
+const maxListedPurchases = 5
 const maxDaysUntilCharge = 14
 const maxDaysChargedBeforeMail = 2
 const chargeClasses = new Set(['spending', 'fixed'])
@@ -36,7 +37,8 @@ function groupMailsByOrder({ orderMails }) {
 }
 
 function listPurchases(ledger) {
-  return groupMailsByOrder(ledger).flatMap(listOrderPurchases).filter(({ quantity }) => quantity > 0)
+  const statedPurchases = ledger.purchases.flatMap(({ day, items }) => items.map(({ name, quantity, price = null }) => ({ name, day, quantity, price })))
+  return [...groupMailsByOrder(ledger).flatMap(listOrderPurchases).filter(({ quantity }) => quantity > 0), ...statedPurchases]
 }
 
 function countUnmatchedRefunds(ledger) {
@@ -96,7 +98,7 @@ function describeStaple(staple, forecast, today) {
   const label = `${staple.name} (${staple.words.join(', ')})`
   if (!forecast.nextDay) return `${label}: purchases on record ${forecast.purchaseCount}, ${minPurchaseDays} needed for a date`
   const nextText = forecast.nextDay < today ? `was due about ${forecast.nextDay}` : `next about ${forecast.nextDay}`
-  const costText = forecast.price === null ? 'price not in the mail' : `${formatMoney(forecast.price)} each, about ${formatMoney(forecast.monthlyCost)} a month`
+  const costText = forecast.price === null ? 'price not known' : `${formatMoney(forecast.price)} each, about ${formatMoney(forecast.monthlyCost)} a month`
   return `${label}: ${nextText}, every ${forecast.daysBetween} days, ${costText}, from ${forecast.purchaseCount} purchases since ${forecast.firstDay}, last ${forecast.lastDay}`
 }
 
@@ -114,6 +116,22 @@ function describeForecasts(ledger, today) {
   ]
 }
 
+export function getPurchaseName({ day, total }) {
+  return `${day} ${total.toFixed(2)}`
+}
+
+export function describeSimilarPurchases(ledger, { name: savedName, day: savedDay, total: savedTotal }) {
+  const similarNames = ledger.purchases.filter(({ name, day, total }) => name !== savedName && (day === savedDay || total === savedTotal)).map(({ name }) => name)
+  if (similarNames.length === 0) return ''
+  return ` Already saved with that day or total: ${similarNames.slice(-maxListedPurchases).join(', ')}. Remove one that is this receipt read wrong.`
+}
+
+function describeSavedPurchases(ledger) {
+  if (ledger.purchases.length === 0) return []
+  const names = ledger.purchases.map(({ name }) => name).sort((firstName, secondName) => secondName.localeCompare(firstName))
+  return [`Receipts and stated purchases saved: ${names.length}, newest ${names.slice(0, maxListedPurchases).join(', ')}`]
+}
+
 export function describeStaples(ledger, today) {
-  return [...describeForecasts(ledger, today), ...describeOrdersWithoutCharge(ledger)]
+  return [...describeForecasts(ledger, today), ...describeSavedPurchases(ledger), ...describeOrdersWithoutCharge(ledger)]
 }

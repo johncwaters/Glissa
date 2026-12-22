@@ -7,12 +7,12 @@ import { isPlainObject } from '../lib/object-fields.mjs'
 import { readJsonFile, withJsonFileLock, writeJsonFileAtomically } from '../lib/json-file.mjs'
 import { logEvent } from './log.mjs'
 import { addMonths, averageMonths, classifyRecords, formatMoney, getPeriod, getWeekStart, maxMatchedDays, measureBudget, payoffOrderNames, projectBalance, simulatePayoff, summarizeMonth } from './money-math.mjs'
-import { addDays } from '../lib/calendar-date.mjs'
+import { addDays, isCalendarDate } from '../lib/calendar-date.mjs'
 import { getLocalDateAndMinutes } from '../lib/time-zone.mjs'
 import { resolveOperatorTimeZone } from './operator-time-zone.mjs'
 import { addOrderMails, createEmptyOrderMail, describeOrderMail, dropMailReadByOlderParser, isOrderMailDue, readOrderMails } from './order-mail.mjs'
 import { getProfileDirectory } from './profile.mjs'
-import { describeStaples, toMatchText } from './purchases.mjs'
+import { describeSimilarPurchases, describeStaples, getPurchaseName, toMatchText } from './purchases.mjs'
 import { readServeState, resolveServeStateFilePath } from './serve.mjs'
 import { connectToWallet, readWalletAccounts, readWalletRecords, requireSyncedWallet } from './wallet-client.mjs'
 
@@ -25,16 +25,18 @@ const checkWindow = { startMinutes: 8 * 60, endMinutes: 21 * 60 }
 const maxNameLength = 60
 const maxListedTransfers = 15
 const minMatchWordLength = 3
+const maxReceiptItems = 100
+const maxItemQuantity = 999
 const cashAccountTypes = new Set(['CurrentAccount', 'SavingAccount', 'Cash', 'General'])
-const listNameByKind = { budget: 'budgets', debt: 'debts', rule: 'rules', staple: 'staples' }
-const usageText = 'Usage: money.mjs sync | report | plan [--extra <amount>] [--order rate|balance] | set <budget|debt|rule|staple> --stdin | remove <budget|debt|rule|staple> <name>'
+const listNameByKind = { budget: 'budgets', debt: 'debts', rule: 'rules', staple: 'staples', purchase: 'purchases' }
+const usageText = 'Usage: money.mjs sync | report | plan [--extra <amount>] [--order rate|balance] | set <budget|debt|rule|staple|purchase> --stdin | remove <budget|debt|rule|staple|purchase> <name>'
 
 function createEmptyLedger() {
   return { budgets: [], debts: [], rules: [], accounts: [], records: [], snapshots: [], raised: [], lastSyncedAt: null, lastSyncedOn: null, firstFailedAt: null }
 }
 
 function createEmptyPurchaseFile() {
-  return { staples: [], ...createEmptyOrderMail(), orderMailParserVersion: null }
+  return { staples: [], purchases: [], ...createEmptyOrderMail(), orderMailParserVersion: null }
 }
 
 function getPurchaseFilePath(environment) {
@@ -256,12 +258,25 @@ const validateByKind = {
       if (toMatchText(word).trim().length < minMatchWordLength) throw new Error(`each of words needs ${minMatchWordLength} letters or more`)
     }
   },
+  purchase(purchase, today) {
+    requireText(purchase, 'store')
+    requireAmount(purchase, 'total')
+    if (!isCalendarDate(purchase.day) || purchase.day > today) throw new Error('day must be YYYY-MM-DD, today or earlier')
+    if (!Array.isArray(purchase.items) || purchase.items.length === 0 || purchase.items.length > maxReceiptItems) throw new Error(`items must list 1 to ${maxReceiptItems} items`)
+    for (const item of purchase.items) {
+      if (!isPlainObject(item) || Object.keys(item).some((fieldName) => !['name', 'quantity', 'price'].includes(fieldName))) throw new Error('each item has a name, a quantity, and a price when it is known')
+      requireText(item, 'name')
+      if (!Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > maxItemQuantity) throw new Error(`quantity must be a whole number from 1 to ${maxItemQuantity}`)
+      requireOptional(item, ['price'], requireAmount)
+    }
+  },
 }
 const fieldNamesByKind = {
   budget: ['name', 'amount', 'period', 'categories'],
   debt: ['name', 'kind', 'payment', 'ratePercent', 'balance', 'asOf', 'isEstimated', 'payee', 'walletAccount'],
   rule: ['name', 'treatAs', 'payee', 'note', 'category', 'account'],
   staple: ['name', 'words'],
+  purchase: ['store', 'day', 'total', 'items'],
 }
 
 function removeNamedEntry(entries, name) {
@@ -282,17 +297,22 @@ function linkAccount(kind, input, accounts) {
 async function setEntry({ kind, inputText, environment, today }) {
   const input = JSON.parse(inputText)
   if (!isPlainObject(input)) throw new Error('Standard input must be one JSON object')
-  requireText(input, 'name')
   const unknownFieldNames = Object.keys(input).filter((fieldName) => !fieldNamesByKind[kind].includes(fieldName))
   if (unknownFieldNames.length > 0) throw new Error(`Unknown ${kind} fields: ${unknownFieldNames.join(', ')}`)
+  if (kind === 'purchase') {
+    validateByKind.purchase(input, today)
+    input.name = getPurchaseName(input)
+  }
+  requireText(input, 'name')
   if (kind === 'debt' && typeof input.balance === 'number') input.asOf ??= today
   const listName = listNameByKind[kind]
-  await updateMoneyLedger(environment, (ledger) => {
+  const updatedLedger = await updateMoneyLedger(environment, (ledger) => {
     const savedEntry = ledger[listName].find((entry) => entry.name.toLowerCase() === input.name.toLowerCase())
     const mergedEntry = Object.fromEntries(Object.entries({ ...savedEntry, ...input, ...linkAccount(kind, input, ledger.accounts) }).filter(([, value]) => value !== null))
-    validateByKind[kind](mergedEntry)
+    validateByKind[kind](mergedEntry, today)
     return { ...ledger, [listName]: [...removeNamedEntry(ledger[listName], input.name), mergedEntry] }
   })
+  return `Saved the ${kind} ${input.name}.${kind === 'purchase' ? describeSimilarPurchases(updatedLedger, input) : ''}`
 }
 
 async function removeEntry({ kind, name, environment }) {
@@ -428,8 +448,7 @@ const runByCommandName = {
   },
   async set({ environment, today, restArguments: [kind, flagName], readStandardInput }) {
     if (!Object.hasOwn(listNameByKind, kind ?? '') || flagName !== '--stdin') return null
-    await setEntry({ kind, inputText: await readStandardInput(), environment, today })
-    return `Saved the ${kind}.`
+    return setEntry({ kind, inputText: await readStandardInput(), environment, today })
   },
   async remove({ environment, restArguments: [kind, name] }) {
     if (!Object.hasOwn(listNameByKind, kind ?? '') || !name) return null
