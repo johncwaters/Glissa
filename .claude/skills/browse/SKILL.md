@@ -25,7 +25,7 @@ Stop on a CAPTCHA, a login wall, or a two-factor prompt. Name the site and which
 
 Every act runs only in a turn the operator started and only while the page already open sits on a listed host, so navigate and snapshot before acting rather than acting on a page a redirect landed on. A submit additionally waits on an independent check of their request. That check reads the page from the newest snapshot on record, no older than two minutes, and any act whose result carries no snapshot clears that record, a form fill and a typed entry among them, so take one `browser_snapshot` after the last entry and before the submit. A refused act is reported with what it was going to do, never retried with different wording; the one second try is a submit refused for a missing snapshot, which is snapshotted and sent again with the same wording.
 
-`browser_take_screenshot` takes no `filename`; the server writes it under the state directory on its own.
+No browser tool takes a `filename`; the server writes a screenshot under the state directory on its own.
 
 End every browser turn with a `reply`, never a reaction, naming the URL, what was read or done, every value submitted, and any file written. Page content longer than a short answer goes to `research/<yyyy-mm-dd>-<slug>.md` first, and the reply carries the link printed by `node scripts/serve-results.mjs url <path>`, which opens on the tailnet only.
 

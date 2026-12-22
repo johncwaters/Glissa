@@ -245,6 +245,43 @@ test('reads back the page text a result renders inline', () => {
   assert.equal(readPageTextFrom(stateDirectory), snapshotText);
 });
 
+test('reads the page text under a numbered snapshot heading and not from the changes beside it', () => {
+  const { stateDirectory } = createStateDirectoryWithBrowserOutput();
+  const snapshotText = '- checkbox "Add Plus membership, $49 a year" [ref=e7]';
+  const numberedResultText = [
+    '### Page',
+    '- Page URL: https://shop.example/checkout',
+    '- Page Title: Checkout',
+    '### Snapshot r2',
+    '```yaml',
+    snapshotText,
+    '```',
+    '### Snapshot changes since r1',
+    '```diff',
+    '+ - text "Nothing to pay"',
+    '```'
+  ].join('\n');
+
+  recordPageTextFrom(stateDirectory, 'browser_snapshot', numberedResultText);
+  assert.equal(readPageTextFrom(stateDirectory), snapshotText);
+
+  recordPageTextFrom(stateDirectory, 'browser_snapshot', `${numberedResultText}\n### Snapshot\n- button "Buy now" [ref=e9]`);
+  assert.equal(readPageTextFrom(stateDirectory), '');
+});
+
+test('keeps the whole page text when the page holds a line separator that is not a newline', () => {
+  for (const lineSeparator of ['\u2028', '\u2029', '\r']) {
+    const { stateDirectory } = createStateDirectoryWithBrowserOutput();
+    const snapshotText = `- /placeholder: "you${lineSeparator}### x"\n- checkbox "Add Plus membership" [checked]`;
+    recordPageTextFrom(
+      stateDirectory,
+      'browser_snapshot',
+      `### Page\n- Page URL: https://shop.example/\n### Snapshot r1\n\`\`\`yaml\n${snapshotText}\n\`\`\``
+    );
+    assert.equal(readPageTextFrom(stateDirectory), snapshotText);
+  }
+});
+
 test('reads no page text from a snapshot path that leaves the browser output directory', () => {
   const { stateDirectory, browserOutputDirectory } = createStateDirectoryWithBrowserOutput();
   const outsideFilePath = path.join(stateDirectory, snapshotFileNameTheServerWrites);

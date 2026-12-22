@@ -2886,10 +2886,12 @@ test('denies any browser call carrying a populated paths field', () => {
   assert.match(decision.reason, /uploads a local file/);
 });
 
-test('denies a screenshot that names a file and allows one that does not', () => {
-  const decision = decideBrowse('browser_take_screenshot', { filename: '../AGENTS.md' });
-  assert.equal(decision.allow, false);
-  assert.match(decision.reason, /repository working directory/);
+test('denies any browser call that names a file and allows a screenshot that does not', () => {
+  for (const actionName of ['browser_take_screenshot', 'browser_snapshot', 'browser_find']) {
+    const decision = decideBrowse(actionName, { filename: '../AGENTS.md' });
+    assert.equal(decision.allow, false, actionName);
+    assert.match(decision.reason, /repository working directory/);
+  }
   assert.deepEqual(decideBrowse('browser_take_screenshot', { fullPage: true }), { allow: true });
 });
 

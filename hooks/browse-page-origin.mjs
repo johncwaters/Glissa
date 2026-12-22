@@ -6,10 +6,10 @@ import { isPathInsideDirectory } from '../scripts/serve-results.mjs';
 import { readHookPayload } from './hook-payload.mjs';
 
 const browseToolPrefix = 'mcp__browser__';
-const responseSectionPattern = /^### /m;
+const responseSectionPattern = /(?<![^\n])### /;
 const pageSectionName = 'Page';
 const pageUrlLinePattern = /^- Page URL:[^\S\n]*(\S+)[^\S\n]*$/;
-const snapshotSectionName = 'Snapshot';
+const snapshotSectionNamePattern = /^Snapshot(?: r\d+)?$/;
 const modalStateSectionName = 'Modal state';
 const snapshotLinkLinePattern = /^- \[Snapshot\]\((.+)\)$/;
 const snapshotToolName = 'browser_snapshot';
@@ -125,6 +125,10 @@ function readPageSectionHost(pageSection) {
 function findSectionsNamed(toolResponseText, sectionName) {
   if (typeof toolResponseText !== 'string') return [];
   return splitResponseSections(toolResponseText).filter((section) => section.name === sectionName);
+}
+
+function findSnapshotSections(toolResultText) {
+  return splitResponseSections(toolResultText).filter((section) => snapshotSectionNamePattern.test(section.name));
 }
 
 export function findPageSections(toolResponseText) {
@@ -282,7 +286,7 @@ export function recordPageTextFromBrowserResult(browserToolName, toolResultText,
     return clearRecordedPageText(options);
   }
   if (findSectionsNamed(toolResultText, modalStateSectionName).length > 0) return clearRecordedPageText(options);
-  const snapshotSections = findSectionsNamed(toolResultText, snapshotSectionName);
+  const snapshotSections = findSnapshotSections(toolResultText);
   if (snapshotSections.length !== 1) return clearRecordedPageText(options);
   const environment = options.environment ?? process.env;
   const snapshotRecord = readSnapshotRecord(browserToolName, snapshotSections[0], environment);

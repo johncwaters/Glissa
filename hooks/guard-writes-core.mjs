@@ -1504,7 +1504,7 @@ function decideBrowser(actionName, toolName, toolInput, context = {}) {
   if (isFieldPopulated(browseFields.paths)) {
     return denyWithReason(`Browse policy denies ${toolName}: paths uploads a local file.`);
   }
-  if (actionName === 'browser_take_screenshot' && isFieldPopulated(browseFields.filename)) {
+  if (isFieldPopulated(browseFields.filename)) {
     return denyWithReason(`Browse policy denies ${toolName}: filename writes into the repository working directory.`);
   }
   if (browseReadTools.has(actionName)) return { allow: true };
