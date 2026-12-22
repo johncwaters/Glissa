@@ -1,16 +1,18 @@
 import { chmod, mkdir } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { addUsageExitCode, isMainModule, readProcessStandardInput, runCommandLine } from './command-line.mjs'
 import { getMoneyLedgerFilePath, resolveGlissaStateDirectory } from '../lib/glissa-paths.mjs'
 import { isPlainObject } from '../lib/object-fields.mjs'
 import { readJsonFile, withJsonFileLock, writeJsonFileAtomically } from '../lib/json-file.mjs'
 import { logEvent } from './log.mjs'
-import { addMonths, averageMonths, classifyRecords, getPeriod, getWeekStart, maxMatchedDays, measureBudget, payoffOrderNames, projectBalance, simulatePayoff, summarizeMonth } from './money-math.mjs'
+import { addMonths, averageMonths, classifyRecords, formatMoney, getPeriod, getWeekStart, maxMatchedDays, measureBudget, payoffOrderNames, projectBalance, simulatePayoff, summarizeMonth } from './money-math.mjs'
 import { addDays } from '../lib/calendar-date.mjs'
 import { getLocalDateAndMinutes } from '../lib/time-zone.mjs'
 import { resolveOperatorTimeZone } from './operator-time-zone.mjs'
+import { addOrderMails, createEmptyOrderMail, describeOrderMail, dropMailReadByOlderParser, isOrderMailDue, readOrderMails } from './order-mail.mjs'
 import { getProfileDirectory } from './profile.mjs'
+import { describeStaples, toMatchText } from './purchases.mjs'
 import { readServeState, resolveServeStateFilePath } from './serve.mjs'
 import { connectToWallet, readWalletAccounts, readWalletRecords, requireSyncedWallet } from './wallet-client.mjs'
 
@@ -22,23 +24,41 @@ const staleAfterMs = 3 * 86_400_000
 const checkWindow = { startMinutes: 8 * 60, endMinutes: 21 * 60 }
 const maxNameLength = 60
 const maxListedTransfers = 15
+const minMatchWordLength = 3
 const cashAccountTypes = new Set(['CurrentAccount', 'SavingAccount', 'Cash', 'General'])
-const listNameByKind = { budget: 'budgets', debt: 'debts', rule: 'rules' }
-const usageText = 'Usage: money.mjs sync | report | plan [--extra <amount>] [--order rate|balance] | set <budget|debt|rule> --stdin | remove <budget|debt|rule> <name>'
+const listNameByKind = { budget: 'budgets', debt: 'debts', rule: 'rules', staple: 'staples' }
+const usageText = 'Usage: money.mjs sync | report | plan [--extra <amount>] [--order rate|balance] | set <budget|debt|rule|staple> --stdin | remove <budget|debt|rule|staple> <name>'
 
 function createEmptyLedger() {
   return { budgets: [], debts: [], rules: [], accounts: [], records: [], snapshots: [], raised: [], lastSyncedAt: null, lastSyncedOn: null, firstFailedAt: null }
 }
 
-async function readMoneyLedger(ledgerFilePath) {
+function createEmptyPurchaseFile() {
+  return { staples: [], ...createEmptyOrderMail(), orderMailParserVersion: null }
+}
+
+function getPurchaseFilePath(environment) {
+  return join(dirname(getMoneyLedgerFilePath(environment)), 'purchases.json')
+}
+
+function pickFields(source, emptyFields) {
+  return Object.fromEntries(Object.entries(emptyFields).map(([fieldName, emptyValue]) => [fieldName, source[fieldName] ?? emptyValue]))
+}
+
+async function readSavedFile(filePath) {
   try {
-    const savedFile = await readJsonFile(ledgerFilePath)
-    const savedLedger = Array.isArray(savedFile.records) ? savedFile : { ...savedFile, lastSyncedAt: null, lastSyncedOn: null }
-    return Object.fromEntries(Object.entries(createEmptyLedger()).map(([fieldName, emptyValue]) => [fieldName, savedLedger[fieldName] ?? emptyValue]))
+    return await readJsonFile(filePath)
   } catch (error) {
-    if (error?.code === 'ENOENT') return createEmptyLedger()
+    if (error?.code === 'ENOENT') return {}
     throw error
   }
+}
+
+async function readMoneyLedger(environment) {
+  const savedFile = await readSavedFile(getMoneyLedgerFilePath(environment))
+  const savedLedger = Array.isArray(savedFile.records) ? savedFile : { ...savedFile, lastSyncedAt: null, lastSyncedOn: null }
+  const savedPurchases = await readSavedFile(getPurchaseFilePath(environment))
+  return { ...pickFields(savedLedger, createEmptyLedger()), ...dropMailReadByOlderParser(pickFields(savedPurchases, createEmptyPurchaseFile())) }
 }
 
 async function updateMoneyLedger(environment, changeLedger) {
@@ -46,8 +66,9 @@ async function updateMoneyLedger(environment, changeLedger) {
   await mkdir(dirname(ledgerFilePath), { recursive: true, mode: 0o700 })
   await chmod(dirname(ledgerFilePath), 0o700)
   return withJsonFileLock(ledgerFilePath, async () => {
-    const updatedLedger = changeLedger(await readMoneyLedger(ledgerFilePath))
-    await writeJsonFileAtomically(ledgerFilePath, updatedLedger)
+    const updatedLedger = changeLedger(await readMoneyLedger(environment))
+    await writeJsonFileAtomically(getPurchaseFilePath(environment), pickFields(updatedLedger, createEmptyPurchaseFile()))
+    await writeJsonFileAtomically(ledgerFilePath, pickFields(updatedLedger, createEmptyLedger()))
     return updatedLedger
   })
 }
@@ -148,6 +169,12 @@ export async function syncMoney({ environment = process.env, now = new Date(), o
   })
 }
 
+async function syncOrderMail({ environment, now }) {
+  const timeZone = resolveOperatorTimeZone({ profileDirectory: getProfileDirectory(environment), now })
+  const orderMailRead = await readOrderMails({ environment, ledger: await readMoneyLedger(environment), today: getToday(environment, now), timeZone })
+  return updateMoneyLedger(environment, (ledger) => addOrderMails(ledger, orderMailRead))
+}
+
 function recordSyncFailure(environment, now, error) {
   return updateMoneyLedger(environment, (ledger) => {
     const firstFailedAt = ledger.firstFailedAt ?? now.toISOString()
@@ -170,7 +197,7 @@ export async function isMoneyMessageDue({ environment = process.env, now = new D
   const timeZone = resolveOperatorTimeZone({ profileDirectory: getProfileDirectory(environment), now })
   const { calendarDate: today, minutesAfterMidnight } = getLocalDateAndMinutes(now, timeZone)
   if (minutesAfterMidnight < checkWindow.startMinutes || minutesAfterMidnight >= checkWindow.endMinutes) return false
-  let ledger = await readMoneyLedger(getMoneyLedgerFilePath(environment))
+  let ledger = await readMoneyLedger(environment)
   if (ledger.lastSyncedOn !== today) {
     try {
       ledger = await syncMoney({ environment, now, openWallet })
@@ -179,6 +206,7 @@ export async function isMoneyMessageDue({ environment = process.env, now = new D
       ledger = await recordSyncFailure(environment, now, error)
     }
   }
+  if (isOrderMailDue(ledger, today)) ledger = await syncOrderMail({ environment, now })
   return (await listPendingItems(ledger, environment)).length > 0
 }
 
@@ -221,11 +249,19 @@ const validateByKind = {
     requireOptional(rule, ['payee', 'note', 'category', 'account'], requireText)
     if (!rule.payee && !rule.note && !rule.category && !rule.account) throw new Error('a rule needs a payee, note, category, or account')
   },
+  staple(staple) {
+    if (!Array.isArray(staple.words) || staple.words.length === 0) throw new Error('words must list at least one wording a product name carries')
+    for (const word of staple.words) {
+      requireText({ word }, 'word')
+      if (toMatchText(word).trim().length < minMatchWordLength) throw new Error(`each of words needs ${minMatchWordLength} letters or more`)
+    }
+  },
 }
 const fieldNamesByKind = {
   budget: ['name', 'amount', 'period', 'categories'],
   debt: ['name', 'kind', 'payment', 'ratePercent', 'balance', 'asOf', 'isEstimated', 'payee', 'walletAccount'],
   rule: ['name', 'treatAs', 'payee', 'note', 'category', 'account'],
+  staple: ['name', 'words'],
 }
 
 function removeNamedEntry(entries, name) {
@@ -266,10 +302,6 @@ async function removeEntry({ kind, name, environment }) {
     if (remainingEntries.length === ledger[listName].length) throw new Error(`No ${kind} is named ${name}`)
     return { ...ledger, [listName]: remainingEntries }
   })
-}
-
-function formatMoney(amount) {
-  return `${amount < 0 ? '-' : ''}$${Math.abs(amount).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 }
 
 function describeCashFlow(label, summary) {
@@ -367,6 +399,7 @@ async function createReport(ledger, environment, today) {
     ['Transfers to place, last month and this month', listTransfersToPlace(ledger, readOn)],
     ['Debts', ledger.debts.map((debt) => describeDebt(debt, ledger, today))],
     ['Payoff', describePayoff(ledger, today, { extra: 0, order: 'rate' })],
+    ['Staples', [...describeStaples(ledger, today), ...describeOrderMail(ledger)]],
     ['Accounts', describeAccounts(ledger)],
     ['Rules', describeRules(ledger)],
   ]
@@ -383,14 +416,15 @@ function parsePlanOptions(planArguments) {
 const runByCommandName = {
   async sync({ environment, now, openWallet }) {
     const ledger = await syncMoney({ environment, now, openWallet })
+    await syncOrderMail({ environment, now })
     return `Read ${ledger.accounts.length} accounts from Wallet.`
   },
   async report({ environment, today }) {
-    return createReport(await readMoneyLedger(getMoneyLedgerFilePath(environment)), environment, today)
+    return createReport(await readMoneyLedger(environment), environment, today)
   },
   async plan({ environment, today, restArguments }) {
     const planOptions = parsePlanOptions(restArguments)
-    return describePayoff(await readMoneyLedger(getMoneyLedgerFilePath(environment)), today, planOptions).join('\n')
+    return describePayoff(await readMoneyLedger(environment), today, planOptions).join('\n')
   },
   async set({ environment, today, restArguments: [kind, flagName], readStandardInput }) {
     if (!Object.hasOwn(listNameByKind, kind ?? '') || flagName !== '--stdin') return null

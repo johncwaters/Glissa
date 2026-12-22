@@ -36,7 +36,7 @@ function decodeEntity(entity, entityBody) {
   return namedEntities[entityBody] ?? entity
 }
 
-function textFromHtml(html) {
+export function textFromHtml(html) {
   return html
     .replace(blockBoundaryPattern, '\n')
     .replace(/<[^>]+>/g, '')

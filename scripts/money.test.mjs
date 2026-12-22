@@ -53,7 +53,7 @@ function createFakeWallet(walletRecords, { listLimit = 200 } = {}) {
 
 async function withMoney(runInside) {
   const stateDirectory = await mkdtemp(join(tmpdir(), 'glissa-money-'))
-  const environment = { GLISSA_STATE_DIR: stateDirectory, GLISSA_DATA_DIR: stateDirectory }
+  const environment = { GLISSA_STATE_DIR: stateDirectory, GLISSA_DATA_DIR: stateDirectory, GLISSA_CONFIG_DIR: process.env.GLISSA_CONFIG_DIR }
   const run = async (commandArguments, { input, now = new Date('2026-12-22T17:00:00Z'), walletRecords = records } = {}) => {
     const outputLines = []
     await runMoneyCommand(commandArguments, {

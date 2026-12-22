@@ -935,6 +935,7 @@ test('runs the money script only in an operator turn or the money check, and nev
   }
   for (const commandText of [
     'cat ~/.local/state/glissa/money/ledger.json',
+    'cat $stateDirectory/money/purchases.json',
     'cat ~/.local/state/gl*/m*/l*',
     'grep -r balance ~/.local/state/glissa',
     'cd ~/.local/state/glissa && cat money/ledger.json',

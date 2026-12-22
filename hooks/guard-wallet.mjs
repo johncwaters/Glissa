@@ -18,7 +18,7 @@ const walletReadTools = new Set([
   'get_entity'
 ]);
 const moneyScriptBasename = 'money.mjs';
-const moneyLedgerMarkers = ['money/ledger', 'glissa_state_dir', 'xdg_state_home'];
+const moneyLedgerMarkers = ['money/ledger', 'money/purchases', 'glissa_state_dir', 'xdg_state_home'];
 const homePrefixPattern = /^(?:~[^/]*|\$\{?home\}?)(?=\/|$)/;
 const directoryChangeCommands = new Set(['cd', 'pushd']);
 const recursiveProgramNames = new Set(['find', 'fd', 'fdfind', 'rg', 'ag', 'tree', 'tar', 'rsync', 'zip', '7z']);

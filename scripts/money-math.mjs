@@ -24,6 +24,16 @@ export function getPeriod(periodKind, calendarDate) {
   return { start: `${calendarMonth}-01`, end: addDays(`${addMonths(calendarMonth, 1)}-01`, -1) }
 }
 
+export function formatMoney(amount) {
+  return `${amount < 0 ? '-' : ''}$${Math.abs(amount).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+}
+
+export function findMedian(numbers) {
+  const sortedNumbers = numbers.toSorted((firstNumber, secondNumber) => firstNumber - secondNumber)
+  const middleIndex = Math.floor(sortedNumbers.length / 2)
+  return sortedNumbers.length % 2 === 1 ? sortedNumbers[middleIndex] : (sortedNumbers[middleIndex - 1] + sortedNumbers[middleIndex]) / 2
+}
+
 function sumAmounts(rows) {
   return Math.round(rows.reduce((total, row) => total + row.amount, 0) * 100) / 100
 }

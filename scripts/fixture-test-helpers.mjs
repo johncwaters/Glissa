@@ -15,9 +15,9 @@ export function createTemporaryDirectoryRemovedAfterTest(prefix) {
   return temporaryDirectoryPath
 }
 
-export function createConfigDirectoryWithHomeTimeZone(homeTimeZone) {
+export function createConfigDirectoryWithHomeTimeZone(homeTimeZone, accountAliases = []) {
   const configDirectory = createTemporaryDirectoryRemovedAfterTest('glissa-config-')
-  const config = { operator: { name: 'Sam', pronouns: 'they/them' }, accounts: [], modules: [], homeTimeZone }
+  const config = { operator: { name: 'Sam', pronouns: 'they/them' }, accounts: accountAliases.map((alias) => ({ alias, email: `${alias}@example.com` })), modules: [], homeTimeZone }
   writeFileSync(join(configDirectory, 'config.json'), JSON.stringify(config))
   return configDirectory
 }
