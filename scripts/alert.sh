@@ -58,11 +58,11 @@ if [ "$isDryRun" = "1" ]; then
   printf 'chat_id %s\ntarget https://api.telegram.org/bot<token>/sendMessage\n%s\n' "$chatId" "$messageText"
   exit 0
 fi
-stampFile="${GLISSA_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/glissa}/alert-$alertInstance"
+stateDirectory="${GLISSA_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/glissa}"
+alertFingerprint="$(printf '%s' "$messageText" | sed -E 's/ for [0-9]+m\b//g' | sha256sum | cut -c 1-16)"
+stampFile="$stateDirectory/alert-$alertInstance-$alertFingerprint"
 stampModifiedSeconds="$(stat -c %Y "$stampFile" 2>/dev/null || echo 0)"
-isOncePerEpisodeServeAlert=0
-[ -n "${ALERT_MESSAGE:-}" ] && isOncePerEpisodeServeAlert=1
-if [ "$isOncePerEpisodeServeAlert" = "0" ] && [ "$(($(date +%s) - stampModifiedSeconds))" -lt 3600 ]; then
+if [ -z "${ALERT_MESSAGE:-}" ] && [ "$(($(date +%s) - stampModifiedSeconds))" -lt 3600 ]; then
   logAlertEvent throttled
   echo "alert: throttled" >&2
   exit 0
@@ -76,6 +76,7 @@ if [ "$?" -ne 0 ]; then
   echo "alert: telegram sendMessage failed for $alertInstance" >&2
   exit 1
 fi
-mkdir -p "$(dirname "$stampFile")"
+mkdir -p "$stateDirectory"
 touch "$stampFile"
+find "$stateDirectory" -maxdepth 1 -name 'alert-*' -mmin +60 -delete
 logAlertEvent sent

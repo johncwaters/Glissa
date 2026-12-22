@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmod, mkdir, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -21,9 +21,14 @@ async function withAlertFixture(testFunction) {
     await writeFile(join(channelDirectory, 'access.json'), JSON.stringify({ policy: 'allowlist', allowFrom: [allowedChatId] }))
     await writeFile(join(shimDirectory, 'journalctl'), `#!/usr/bin/env bash
 printf 'journalctl %s\n' "$*" >> "$ALERT_TEST_COMMAND_LOG"
-printf 'fixture journal line\n'
+printf '%s\n' "\${ALERT_TEST_JOURNAL_LINE:-fixture journal line}"
+`)
+    await writeFile(join(shimDirectory, 'curl'), `#!/usr/bin/env bash
+printf 'sent %s\n' "$(tail -n 1)" >> "$ALERT_TEST_COMMAND_LOG"
+printf '200'
 `)
     await chmod(join(shimDirectory, 'journalctl'), 0o755)
+    await chmod(join(shimDirectory, 'curl'), 0o755)
     await testFunction({ channelDirectory, shimDirectory, logFilePath, commandLogPath, stateDirectory: join(temporaryDirectory, 'state') })
   })
 }
@@ -95,5 +100,23 @@ test('a missing allowed sender exits one before any token read', async () => {
     const [loggedEvent] = await readLoggedEvents(fixture.logFilePath)
     assert.equal(loggedEvent.event, 'failed')
     assert.equal(loggedEvent.reason, 'no allowed sender')
+  })
+})
+
+test('a different health alert is sent within the hour while a repeat is held, even when its run has grown older', async () => {
+  await withAlertFixture(async (fixture) => {
+    await writeFile(join(fixture.channelDirectory, '.env'), 'TELEGRAM_BOT_TOKEN=fixture-token\n')
+    const journalLines = [
+      'health: glissa-watch.timer has no next elapse (timer active, glissa-dispatch@watch.service activating for 6m)',
+      'health: glissa-watch.timer has no next elapse (timer active, glissa-dispatch@watch.service activating for 16m)',
+      'health: Missed your message at 9:05 am America/Denver, resend it',
+      'health: Missed your message at 9:05 am America/Denver, resend it',
+    ]
+    for (const journalLine of journalLines) {
+      const alertResult = await runAlertScript(fixture, ['health'], { ALERT_TEST_JOURNAL_LINE: journalLine })
+      assert.equal(alertResult.exitCode, 0, alertResult.stderr)
+    }
+    const commandLines = (await readFile(fixture.commandLogPath, 'utf8')).split('\n')
+    assert.deepEqual(commandLines.filter((commandLine) => commandLine.startsWith('sent ')), [`sent ${journalLines[0]}`, `sent ${journalLines[2]}`])
   })
 })
