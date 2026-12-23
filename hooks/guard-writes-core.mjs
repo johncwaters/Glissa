@@ -3071,7 +3071,7 @@ function decideBashCommand(toolName, toolInput, context) {
   if (!bufferKeyDecision.allow) return bufferKeyDecision;
   const posthogKeyDecision = decideCommandAvoidsPosthogKey(toolName, commandText);
   if (!posthogKeyDecision.allow) return posthogKeyDecision;
-  const walletDecision = decideWalletCommand({ toolName, shellWords: expandAssignedVariablesOutsideQuoting(commandText).toLowerCase().split(shellWordBoundaryPattern), doesPathComponentMatch, context });
+  const walletDecision = decideWalletCommand({ toolName, expandedCommandText: expandAssignedVariablesOutsideQuoting(commandText).toLowerCase(), shellWordBoundaryPattern, doesPathComponentMatch, context });
   if (!walletDecision.allow) return walletDecision;
   const privateDirectoryDecision = decideCommandAvoidsPrivateDirectories(toolName, commandText);
   if (!privateDirectoryDecision.allow) return privateDirectoryDecision;

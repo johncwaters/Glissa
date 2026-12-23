@@ -23,7 +23,11 @@ const homePrefixPattern = /^(?:~[^/]*|\$\{?home\}?)(?=\/|$)/;
 const directoryChangeCommands = new Set(['cd', 'pushd']);
 const recursiveProgramNames = new Set(['find', 'fd', 'fdfind', 'rg', 'ag', 'tree', 'tar', 'rsync', 'zip', '7z']);
 const programsThatReadRecursivelyWithAFlag = new Set(['grep', 'egrep', 'fgrep', 'zgrep', 'diff', 'cp', 'scp', 'ls']);
-const recursiveFlagPattern = /^(?:-[a-z]*[ra][a-z]*|--recursive|--archive)$/;
+const programsThatCopyRecursivelyWithAnArchiveFlag = new Set(['cp', 'scp']);
+const recursiveFlagPattern = /^(?:-[a-z]*r[a-z]*|--recursive)$/;
+const archiveFlagPattern = /^(?:-[a-z]*a[a-z]*|--archive)$/;
+const wildcardThatExcludesOnlyPunctuationPattern = /^\[\^[^\]\w-]*\]\*+$/;
+const slashAfterQuotedCallPattern = /(?<=\w\([^()]*\))\/(?=[\s;|&()<>]|$)/g;
 const reachInside = 'inside';
 const reachAncestor = 'ancestor';
 const reachNone = 'none';
@@ -74,7 +78,10 @@ function readReach(candidateComponents, directoryComponents, doesPathComponentMa
 function readsRecursively(shellWords) {
   const programNames = shellWords.map((shellWord) => path.posix.basename(shellWord));
   if (programNames.some((programName) => recursiveProgramNames.has(programName))) return true;
-  return programNames.some((programName) => programsThatReadRecursivelyWithAFlag.has(programName)) && shellWords.some((shellWord) => recursiveFlagPattern.test(shellWord));
+  const namesProgramWithFlag = (programs, flagPattern) =>
+    programNames.some((programName) => programs.has(programName)) && shellWords.some((shellWord) => flagPattern.test(shellWord));
+  return namesProgramWithFlag(programsThatReadRecursivelyWithAFlag, recursiveFlagPattern)
+    || namesProgramWithFlag(programsThatCopyRecursivelyWithAnArchiveFlag, archiveFlagPattern);
 }
 
 function reachesDirectory({ commandPaths, directory, isRecursive, doesPathComponentMatch }) {
@@ -139,13 +146,15 @@ function canUnpairedBracePiecesSpell(shellWord, name) {
 
 function namesMoneyScript(shellWords, doesPathComponentMatch) {
   return shellWords.some((shellWord) => {
+    if (wildcardThatExcludesOnlyPunctuationPattern.test(shellWord)) return false;
     if (/[{}]/.test(shellWord)) return canUnpairedBracePiecesSpell(shellWord, moneyScriptBasename);
     const wordBasename = path.posix.basename(shellWord);
     return !/^\*+$/.test(wordBasename) && doesPathComponentMatch(wordBasename, moneyScriptBasename);
   });
 }
 
-export function decideWalletCommand({ toolName, shellWords, doesPathComponentMatch, context }) {
+export function decideWalletCommand({ toolName, expandedCommandText, shellWordBoundaryPattern, doesPathComponentMatch, context }) {
+  const shellWords = expandedCommandText.replace(slashAfterQuotedCallPattern, '').split(shellWordBoundaryPattern);
   const walletTokenMarker = walletTokenMarkers.find((marker) => shellWords.some((shellWord) => shellWord.includes(marker)));
   if (walletTokenMarker !== undefined) {
     return denyWithReason(
