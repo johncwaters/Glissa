@@ -41,15 +41,26 @@ readFailingInvocationJournal() {
   journalctl --user -u "$monitorUnit" -n 20 -o cat --since -1h 2>/dev/null
 }
 
-composeJournalMessage() {
+listJournalFailures() {
   local failureJournalLine
   failureJournalLine="$(readFailingInvocationJournal | grep -v '^[[:space:]]*$' | tail -n 1)"
   [ -z "$failureJournalLine" ] && failureJournalLine="no journal output"
-  printf 'Glissa could not complete the %s run.\n%s' "$alertInstance" "$failureJournalLine"
+  [ "$alertInstance" = "health" ] && failureJournalLine="${failureJournalLine#health: }" && failureJournalLine="${failureJournalLine//; /$'\n'}"
+  printf '%s\n' "$failureJournalLine"
 }
 
+composeFailureMessage() {
+  local failureLine
+  printf -v failureLine '%s; ' "$@"
+  printf 'Glissa could not complete the %s run.\n%s' "$alertInstance" "${failureLine%; }"
+}
+
+failures=()
 messageText="${ALERT_MESSAGE:-}"
-[ -z "$messageText" ] && messageText="$(composeJournalMessage)"
+if [ -z "$messageText" ]; then
+  mapfile -t failures < <(listJournalFailures)
+  messageText="$(composeFailureMessage "${failures[@]}")"
+fi
 botToken="$(sed -n 's/^TELEGRAM_BOT_TOKEN=//p' "$telegramChannelDirectory/.env" 2>/dev/null | tr -d '\r' | head -n 1)"
 if [ -z "$botToken" ]; then
   failAlert "no bot token" "no telegram bot token in $telegramChannelDirectory/.env"
@@ -59,13 +70,23 @@ if [ "$isDryRun" = "1" ]; then
   exit 0
 fi
 stateDirectory="${GLISSA_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/glissa}"
-alertFingerprint="$(printf '%s' "$messageText" | sed -E 's/ for [0-9]+m\b//g' | sha256sum | cut -c 1-16)"
-stampFile="$stateDirectory/alert-$alertInstance-$alertFingerprint"
-stampModifiedSeconds="$(stat -c %Y "$stampFile" 2>/dev/null || echo 0)"
-if [ -z "${ALERT_MESSAGE:-}" ] && [ "$(($(date +%s) - stampModifiedSeconds))" -lt 3600 ]; then
-  logAlertEvent throttled
-  echo "alert: throttled" >&2
-  exit 0
+unheldFailures=()
+stampFiles=()
+for failure in "${failures[@]}"; do
+  failureFingerprint="$(printf '%s' "$failure" | sed -E 's/ for [0-9]+m\b//g' | sha256sum | cut -c 1-16)"
+  stampFile="$stateDirectory/alert-$alertInstance-$failureFingerprint"
+  stampModifiedSeconds="$(stat -c %Y "$stampFile" 2>/dev/null || echo 0)"
+  [ "$(($(date +%s) - stampModifiedSeconds))" -lt 3600 ] && continue
+  unheldFailures+=("$failure")
+  stampFiles+=("$stampFile")
+done
+if [ "${#failures[@]}" -gt 0 ]; then
+  if [ "${#unheldFailures[@]}" -eq 0 ]; then
+    logAlertEvent throttled
+    echo "alert: throttled" >&2
+    exit 0
+  fi
+  messageText="$(composeFailureMessage "${unheldFailures[@]}")"
 fi
 httpStatus="$(printf '%s' "$messageText" | curl -sS --fail --max-time 15 --retry 2 --retry-delay 5 --retry-all-errors -o /dev/null -w '%{http_code}' -K /dev/fd/3 \
   --data-urlencode "chat_id=$chatId" \
@@ -77,6 +98,6 @@ if [ "$?" -ne 0 ]; then
   exit 1
 fi
 mkdir -p "$stateDirectory"
-touch "$stampFile"
+[ "${#stampFiles[@]}" -gt 0 ] && touch "${stampFiles[@]}"
 find "$stateDirectory" -maxdepth 1 -name 'alert-*' -mmin +60 -delete
 logAlertEvent sent

@@ -20,7 +20,8 @@ import { getWatchStateFilePath, readWatchState } from './watch.mjs'
 
 const maximumWatchAgeMs = 35 * 60 * 1_000
 const missedMessageMinimumAgeMs = 10 * 60 * 1_000
-const missedMessageMaximumAgeMs = 20 * 60 * 1_000
+const missedMessageMaximumAgeMs = 60 * 60 * 1_000
+const longestTelegramDeliveryDelayMs = 24 * 60 * 60 * 1_000
 const runningTriggeredUnitStates = new Set(['active', 'activating', 'deactivating'])
 const maximumTriggeredUnitRunMs = 5 * 60 * 1_000
 const signInWarningMs = 3 * 24 * 60 * 60 * 1_000
@@ -99,20 +100,20 @@ function formatLocalMessageTime(timestamp, timeZone) {
 
 function findMissedMessageReason(now, readChatRecordsFromLog, timeZone) {
   const currentTimeMs = now.getTime()
-  const recentChatRecords = readChatRecordsFromLog({ since: new Date(currentTimeMs - missedMessageMaximumAgeMs) })
+  const recentChatRecords = readChatRecordsFromLog({ since: new Date(currentTimeMs - longestTelegramDeliveryDelayMs - missedMessageMaximumAgeMs) })
     .filter((record) => new Date(record.ts).getTime() <= currentTimeMs)
   const outboundTimesMs = recentChatRecords
     .filter((record) => record.direction === 'out')
     .map((record) => new Date(record.ts).getTime())
-  const missedMessage = recentChatRecords.find((record) => {
+  const newestMissedMessage = recentChatRecords.findLast((record) => {
     if (record.direction !== 'in') return false
-    const receivedAtMs = new Date(record.ts).getTime()
-    const messageAgeMs = currentTimeMs - receivedAtMs
-    if (messageAgeMs < missedMessageMinimumAgeMs || messageAgeMs >= missedMessageMaximumAgeMs) return false
-    return !outboundTimesMs.some((outboundTimeMs) => outboundTimeMs > receivedAtMs)
+    const sentAtMs = new Date(record.ts).getTime()
+    const timeSinceDeliveryMs = currentTimeMs - new Date(record.delivered_at ?? record.ts).getTime()
+    if (timeSinceDeliveryMs < missedMessageMinimumAgeMs || timeSinceDeliveryMs >= missedMessageMaximumAgeMs) return false
+    return !outboundTimesMs.some((outboundTimeMs) => outboundTimeMs > sentAtMs)
   })
-  if (!missedMessage) return null
-  return `Missed your message at ${formatLocalMessageTime(missedMessage.ts, timeZone)}, resend it`
+  if (!newestMissedMessage) return null
+  return `Missed what you sent up to ${formatLocalMessageTime(newestMissedMessage.ts, timeZone)}, resend it`
 }
 
 async function findDispatchSocketReason(runtimeDirectory) {

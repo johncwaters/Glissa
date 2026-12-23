@@ -24,6 +24,7 @@ printf 'journalctl %s\n' "$*" >> "$ALERT_TEST_COMMAND_LOG"
 printf '%s\n' "\${ALERT_TEST_JOURNAL_LINE:-fixture journal line}"
 `)
     await writeFile(join(shimDirectory, 'curl'), `#!/usr/bin/env bash
+[ -n "\${ALERT_TEST_IS_OFFLINE:-}" ] && exit 7
 printf 'sent %s\n' "$(tail -n 1)" >> "$ALERT_TEST_COMMAND_LOG"
 printf '200'
 `)
@@ -103,20 +104,27 @@ test('a missing allowed sender exits one before any token read', async () => {
   })
 })
 
-test('a different health alert is sent within the hour while a repeat is held, even when its run has grown older', async () => {
+test('each health failure is sent once an hour, whatever else fails beside it, and again only after a failed send', async () => {
   await withAlertFixture(async (fixture) => {
     await writeFile(join(fixture.channelDirectory, '.env'), 'TELEGRAM_BOT_TOKEN=fixture-token\n')
     const journalLines = [
       'health: glissa-watch.timer has no next elapse (timer active, glissa-dispatch@watch.service activating for 6m)',
       'health: glissa-watch.timer has no next elapse (timer active, glissa-dispatch@watch.service activating for 16m)',
-      'health: Missed your message at 9:05 am America/Denver, resend it',
-      'health: Missed your message at 9:05 am America/Denver, resend it',
+      'health: Missed what you sent up to 9:05 am America/Denver, resend it',
+      'health: dispatch socket absent; Missed what you sent up to 9:05 am America/Denver, resend it',
+      'health: Missed what you sent up to 9:05 am America/Denver, resend it',
     ]
+    const offlineResult = await runAlertScript(fixture, ['health'], { ALERT_TEST_JOURNAL_LINE: journalLines[0], ALERT_TEST_IS_OFFLINE: '1' })
+    assert.equal(offlineResult.exitCode, 1)
     for (const journalLine of journalLines) {
       const alertResult = await runAlertScript(fixture, ['health'], { ALERT_TEST_JOURNAL_LINE: journalLine })
       assert.equal(alertResult.exitCode, 0, alertResult.stderr)
     }
     const commandLines = (await readFile(fixture.commandLogPath, 'utf8')).split('\n')
-    assert.deepEqual(commandLines.filter((commandLine) => commandLine.startsWith('sent ')), [`sent ${journalLines[0]}`, `sent ${journalLines[2]}`])
+    assert.deepEqual(commandLines.filter((commandLine) => commandLine.startsWith('sent ')), [
+      'sent glissa-watch.timer has no next elapse (timer active, glissa-dispatch@watch.service activating for 6m)',
+      'sent Missed what you sent up to 9:05 am America/Denver, resend it',
+      'sent dispatch socket absent',
+    ])
   })
 })

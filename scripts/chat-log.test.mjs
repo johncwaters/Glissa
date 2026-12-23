@@ -42,8 +42,8 @@ keep "quotes" and <angles attr="yes">
 <channel source="telegram-test" chat_id="10" message_id="2" user="OperatorTest" user_id="10" ts="2026-09-16T15:01:00.000Z" attachment_name="notes.txt">second</channel>`
 
   assert.deepEqual(parseTelegramChannelBlocks(promptText, readFixedClockMs('2026-09-16T15:00:30.000Z')), [
-    { direction: 'in', ts: '2026-09-16T15:00:00.000Z', chat_id: '10', message_id: '1', user: 'OperatorTest', text: 'keep "quotes" and <angles attr="yes">', image_path: '/tmp/photo.jpg' },
-    { direction: 'in', ts: '2026-09-16T15:01:00.000Z', chat_id: '10', message_id: '2', user: 'OperatorTest', text: 'second', attachment_name: 'notes.txt' },
+    { direction: 'in', ts: '2026-09-16T15:00:00.000Z', delivered_at: '2026-09-16T15:00:30.000Z', chat_id: '10', message_id: '1', user: 'OperatorTest', text: 'keep "quotes" and <angles attr="yes">', image_path: '/tmp/photo.jpg' },
+    { direction: 'in', ts: '2026-09-16T15:01:00.000Z', delivered_at: '2026-09-16T15:00:30.000Z', chat_id: '10', message_id: '2', user: 'OperatorTest', text: 'second', attachment_name: 'notes.txt' },
   ])
 })
 

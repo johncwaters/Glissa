@@ -57,6 +57,7 @@ export function parseTelegramChannelBlocks(promptText, { readClockMs = Date.now 
     const inboundChatRecord = {
       direction: 'in',
       ts: clampInboundTimestamp(attributes.ts, clockMs),
+      delivered_at: new Date(clockMs).toISOString(),
       chat_id: attributes.chat_id,
       message_id: attributes.message_id,
       user: attributes.user,

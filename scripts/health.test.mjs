@@ -122,11 +122,35 @@ test('a Claude sign-in ending within 3 days or already signed out fails health',
   })
 })
 
-test('an unanswered Telegram message between 10 and 20 minutes old fails health', async () => {
+test('an unanswered Telegram message fails every health run until it is an hour old, so a failed alert is sent again', async () => {
   const now = new Date('2027-06-13T18:00:00.000Z')
   await withHealthFixture(now, async (healthInput, writeServeState, writeServeStateText, writeChatRecords) => {
     writeChatRecords([{ direction: 'in', ts: '2027-06-13T17:45:00.000Z', chat_id: '1', message_id: '11', text: 'private' }])
-    assert.deepEqual(await checkHealth(healthInput), ['Missed your message at 12:45 pm America/Chicago, resend it'])
+    const readMissedMessageFailures = async (checkedAt) => (await checkHealth({ ...healthInput, now: new Date(checkedAt) })).filter((failure) => failure.startsWith('Missed'))
+    for (const checkedAt of ['2027-06-13T18:00:00.000Z', '2027-06-13T18:10:00.000Z', '2027-06-13T18:44:00.000Z']) {
+      assert.deepEqual(await readMissedMessageFailures(checkedAt), ['Missed what you sent up to 12:45 pm America/Chicago, resend it'])
+    }
+    assert.deepEqual(await readMissedMessageFailures('2027-06-13T18:45:00.000Z'), [])
+  })
+})
+
+test('a message Telegram delivers late gets the same ten minutes to be answered, then is reported by the time it was sent', async () => {
+  const now = new Date('2027-06-13T18:00:00.000Z')
+  await withHealthFixture(now, async (healthInput, writeServeState, writeServeStateText, writeChatRecords) => {
+    writeChatRecords([{ direction: 'in', ts: '2027-06-13T16:15:00.000Z', delivered_at: '2027-06-13T17:55:00.000Z', chat_id: '1', message_id: '11', text: 'late' }])
+    assert.deepEqual(await checkHealth(healthInput), [])
+    assert.deepEqual(await checkHealth({ ...healthInput, now: new Date('2027-06-13T18:05:00.000Z') }), ['Missed what you sent up to 11:15 am America/Chicago, resend it'])
+  })
+})
+
+test('the newest of several missed messages is named, so the hold on an earlier alert does not hide it', async () => {
+  const now = new Date('2027-06-13T18:00:00.000Z')
+  await withHealthFixture(now, async (healthInput, writeServeState, writeServeStateText, writeChatRecords) => {
+    writeChatRecords([
+      { direction: 'in', ts: '2027-06-13T17:20:00.000Z', chat_id: '1', message_id: '11', text: 'first' },
+      { direction: 'in', ts: '2027-06-13T17:48:00.000Z', chat_id: '1', message_id: '12', text: 'second' },
+    ])
+    assert.deepEqual(await checkHealth(healthInput), ['Missed what you sent up to 12:48 pm America/Chicago, resend it'])
   })
 })
 
@@ -135,7 +159,7 @@ test('missed-message time uses the Oslo profile zone', async () => {
   await withHealthFixture(now, async (healthInput, writeServeState, writeServeStateText, writeChatRecords) => {
     await writeFile(join(healthInput.profileDirectory, 'travel.md'), '- Time zone from 2027-06-28: Europe/Oslo (stated 2027-06-27)\n')
     writeChatRecords([{ direction: 'in', ts: '2027-06-28T17:45:00.000Z', chat_id: '1', message_id: '11', text: 'private' }])
-    assert.deepEqual(await checkHealth(healthInput), ['Missed your message at 7:45 pm Europe/Oslo, resend it'])
+    assert.deepEqual(await checkHealth(healthInput), ['Missed what you sent up to 7:45 pm Europe/Oslo, resend it'])
   })
 })
 
@@ -163,10 +187,10 @@ test('a late Telegram reply without reply_to counts as an answer', async () => {
   })
 })
 
-test('an unanswered Telegram message at least 20 minutes old is ignored', async () => {
+test('an unanswered Telegram message at least an hour old is ignored', async () => {
   const now = new Date('2027-06-13T18:00:00.000Z')
   await withHealthFixture(now, async (healthInput, writeServeState, writeServeStateText, writeChatRecords) => {
-    writeChatRecords([{ direction: 'in', ts: '2027-06-13T17:40:00.000Z', chat_id: '1', message_id: '11', text: 'older' }])
+    writeChatRecords([{ direction: 'in', ts: '2027-06-13T17:00:00.000Z', chat_id: '1', message_id: '11', text: 'older' }])
     assert.deepEqual(await checkHealth(healthInput), [])
   })
 })
@@ -183,7 +207,7 @@ test('an unanswered Telegram message before Central midnight is found after midn
   const now = new Date('2027-06-14T05:05:00.000Z')
   await withHealthFixture(now, async (healthInput, writeServeState, writeServeStateText, writeChatRecords) => {
     writeChatRecords([{ direction: 'in', ts: '2027-06-14T04:50:00.000Z', chat_id: '1', message_id: '11', text: 'midnight' }])
-    assert.deepEqual(await checkHealth(healthInput), ['Missed your message at 11:50 pm America/Chicago, resend it'])
+    assert.deepEqual(await checkHealth(healthInput), ['Missed what you sent up to 11:50 pm America/Chicago, resend it'])
   })
 })
 
@@ -191,7 +215,7 @@ test('an unanswered Telegram message remains visible across UTC chat log files',
   const now = new Date('2027-06-14T00:05:00.000Z')
   await withHealthFixture(now, async (healthInput, writeServeState, writeServeStateText, writeChatRecords) => {
     writeChatRecords([{ direction: 'in', ts: '2027-06-13T23:50:00.000Z', chat_id: '1', message_id: '11', text: 'file rollover' }])
-    assert.deepEqual(await checkHealth(healthInput), ['Missed your message at 6:50 pm America/Chicago, resend it'])
+    assert.deepEqual(await checkHealth(healthInput), ['Missed what you sent up to 6:50 pm America/Chicago, resend it'])
   })
 })
 
@@ -203,7 +227,7 @@ test('an unanswered Telegram message and a stale mail watch are both reported', 
     }))
     writeChatRecords([{ direction: 'in', ts: '2027-06-13T17:45:00.000Z', chat_id: '1', message_id: '11', text: 'private' }])
     assert.deepEqual(await checkHealth(healthInput), [
-      'Missed your message at 12:45 pm America/Chicago, resend it',
+      'Missed what you sent up to 12:45 pm America/Chicago, resend it',
       'mail watch checkedAt for primary is older than 35 minutes',
     ])
   })
@@ -218,7 +242,7 @@ test('an unanswered Telegram message, a stalled timer, and an unreadable serve s
     assert.deepEqual(
       await checkHealth({ ...healthInput, runCommand }),
       [
-        'Missed your message at 12:45 pm America/Chicago, resend it',
+        'Missed what you sent up to 12:45 pm America/Chicago, resend it',
         'glissa-tasks.timer has no next elapse (timer active, glissa-tasks.service inactive)',
         'serve state cannot be read',
       ],
