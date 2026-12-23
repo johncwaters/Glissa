@@ -15,6 +15,10 @@ export function createTemporaryDirectoryRemovedAfterTest(prefix) {
   return temporaryDirectoryPath
 }
 
+for (const directoryVariableName of ['GLISSA_DATA_DIR', 'GLISSA_CONFIG_DIR']) {
+  process.env[directoryVariableName] ||= createTemporaryDirectoryRemovedAfterTest('glissa-isolated-')
+}
+
 export function createConfigDirectoryWithHomeTimeZone(homeTimeZone, accountAliases = []) {
   const configDirectory = createTemporaryDirectoryRemovedAfterTest('glissa-config-')
   const config = { operator: { name: 'Sam', pronouns: 'they/them' }, accounts: accountAliases.map((alias) => ({ alias, email: `${alias}@example.com` })), modules: [], homeTimeZone }
