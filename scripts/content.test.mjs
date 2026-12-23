@@ -627,8 +627,8 @@ test('a stored plan without rewrite fields still loads and lists', async () => {
     await mkdir(dirname(contentFilePath), { recursive: true })
     await writeFile(contentFilePath, JSON.stringify(createLedger()))
     const [listedPost] = readOutputJson(await collectContentCommandOutput(contentFilePath, ['week', '--json']))
-    assert.equal(listedPost.sourceCopy, null)
-    assert.equal(listedPost.rewrittenAt, null)
+    assert.ok(!('sourceCopy' in listedPost))
+    assert.ok(!('rewrittenAt' in listedPost))
   })
 })
 

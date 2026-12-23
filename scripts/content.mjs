@@ -6,7 +6,7 @@ import { addDays, isCalendarDate } from '../lib/calendar-date.mjs'
 import { findInstantAtLocalTime, formatLocalTimestamp, getLocalDateAndMinutes } from '../lib/time-zone.mjs'
 import { addUsageExitCode, isMainModule, nothingToDoExitCode, parseFlags, readProcessStandardInput, runCommandLine, unreadableStateExitCode } from './command-line.mjs'
 import { expandHomePath, resolveDataPath, resolveGlissaConfigDirectory } from '../lib/glissa-paths.mjs'
-import { isPlainObject, validateStringFields } from '../lib/object-fields.mjs'
+import { isPlainObject, validateStringFields, withoutEmptyFields } from '../lib/object-fields.mjs'
 import { readGlissaConfig } from './glissa-config.mjs'
 import { readJsonFile, withJsonFileLock, writeJsonFileAtomically } from '../lib/json-file.mjs'
 import { parseWhen } from './tasks.mjs'
@@ -221,7 +221,7 @@ function listScheduledPosts(command, argumentsToParse, ledger, now, writeOutput)
   const posts = ledger.posts.filter((post) => post.plannedDate >= calendarDate && post.plannedDate <= endDate)
     .map((post) => extendPost(post, ledger.timeZone))
     .sort((firstPost, secondPost) => firstPost.scheduledAt.localeCompare(secondPost.scheduledAt))
-  if (flags.has('--json')) writeOutput(JSON.stringify(posts))
+  if (flags.has('--json')) writeOutput(JSON.stringify(posts.map(withoutEmptyFields)))
   if (!flags.has('--json')) posts.forEach((post) => writeOutput(formatPost(post, ledger.timeZone)))
   return posts.length > 0 ? 0 : nothingToDoExitCode
 }
@@ -454,7 +454,7 @@ function listDueMetrics(argumentsToParse, ledger, now, writeOutput) {
   const dueWindows = ledger.posts.filter((post) => !post.offPlan && post.status === 'published' && post.publishedAt).flatMap((post) => metricWindows
     .filter((metricWindow) => isReadingInWindow(post, metricWindow, now) && !Object.hasOwn(post.metrics[metricWindow.name] || {}, 'impressions'))
     .map(({ name }) => ({ ...post, window: name })))
-  if (flags.has('--json')) writeOutput(JSON.stringify(dueWindows))
+  if (flags.has('--json')) writeOutput(JSON.stringify(dueWindows.map(({ id, platform, window, publishedAt, openingLine, copy, bufferPostId }) => withoutEmptyFields({ id, platform, window, publishedAt, openingLine: openingLine ?? getFirstNonEmptyLine(copy), bufferPostId }))))
   if (!flags.has('--json')) dueWindows.forEach((post) => writeOutput(`${post.id}  ${post.platform}  ${post.window}  published ${formatLocalTimestamp(post.publishedAt, ledger.timeZone)}`))
   return dueWindows.length > 0 ? 0 : nothingToDoExitCode
 }
