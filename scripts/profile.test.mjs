@@ -3,7 +3,7 @@ import { mkdir, open, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import { addUsageExitCode, nothingToDoExitCode } from './command-line.mjs'
-import { withTemporaryDirectory } from './fixture-test-helpers.mjs'
+import { setTestEnvironment, withTemporaryDirectory } from './fixture-test-helpers.mjs'
 import { readFrontmatter } from './frontmatter.mjs'
 import { captureTestCommand } from './process-test-helpers.mjs'
 import { contextByteCap, contextLowWaterByteMark, expireProfileText, expireProfiles, findProfileGrammarViolations, pickBlank, runProfileCommand, trailingProvenanceStampPattern } from './profile.mjs'
@@ -500,6 +500,16 @@ test('reads the provenance word only from a stamp that ends the line', () => {
   assert.equal(trailingProvenanceStampPattern.exec('- Mara Vogt: mara@example.com (forwarded 2026-09-16)')[1], 'forwarded')
   assert.equal(trailingProvenanceStampPattern.test('- Note: example (stated 2026-09-17) forwarded text: dana@example.com'), false)
   assert.equal(trailingProvenanceStampPattern.test('- Ivo Sand: ivo@example.com'), false)
+})
+
+test('blanks counts days from the local date, which is still today after midnight UTC', async (testContext) => {
+  testContext.after(setTestEnvironment({ TZ: 'America/Denver' }))
+  await withTemporaryProfileDirectory(async (profileDirectory) => {
+    await writeProfile(profileDirectory, 'work.md', profileFile({ updated: '2026-12-08', fields: '- Manager: ? (asked 2026-12-08)' }))
+    const pickBlankAt = (now) => runProfileCommand(['blanks', '--pick', '--dir', profileDirectory], { now: new Date(now), writeOutput: () => {} })
+    assert.equal(await pickBlankAt('2026-12-23T01:00:00.000Z'), nothingToDoExitCode)
+    assert.equal(await pickBlankAt('2026-12-24T01:00:00.000Z'), 0)
+  })
 })
 
 test('CLI requires --pick', async () => {

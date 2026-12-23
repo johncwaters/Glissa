@@ -3,8 +3,9 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { addUsageExitCode, nothingToDoExitCode, unreadableStateExitCode } from './command-line.mjs'
-import { withTemporaryDirectory } from './fixture-test-helpers.mjs'
+import { createConfigDirectoryWithHomeTimeZone, setTestEnvironment, withTemporaryDirectory } from './fixture-test-helpers.mjs'
 import { readJsonFile } from '../lib/json-file.mjs'
+import { getLocalDateAndMinutes } from '../lib/time-zone.mjs'
 import { captureTestCommand } from './process-test-helpers.mjs'
 import { getDueTasks, parseRelativeTime, parseWhen, runTaskCommand } from './tasks.mjs'
 
@@ -165,7 +166,9 @@ test('distinguishes an already done task from an unknown task id', async () => {
   })
 })
 
-test('done stdin records a resolution for tasks with and without notes', async () => {
+test('done stdin records a resolution with the date where the operator is, for tasks with and without notes', async (testContext) => {
+  const timeZoneOnAnotherDateThanUtc = new Date().getUTCHours() < 11 ? 'Pacific/Pago_Pago' : 'Pacific/Kiritimati'
+  testContext.after(setTestEnvironment({ GLISSA_CONFIG_DIR: createConfigDirectoryWithHomeTimeZone(timeZoneOnAnotherDateThanUtc) }))
   await withTemporaryLedger(async (taskFilePath) => {
     const unnotedTask = await addTaskFromStandardInput(taskFilePath, { title: 'Decide on venue' })
     const notedTask = await addTaskFromStandardInput(taskFilePath, { title: 'Decide on catering', notes: 'Waiting for quotes' })
@@ -176,7 +179,7 @@ test('done stdin records a resolution for tasks with and without notes', async (
     }), 'done', '--stdin')
     assert.equal(completionResult.exitCode, 0)
     const tasksById = new Map((await readTasks(taskFilePath)).map((task) => [task.id, task]))
-    const resolutionNote = `resolved ${new Date().toISOString().slice(0, 10)}: Selected the downtown venue.`
+    const resolutionNote = `resolved ${getLocalDateAndMinutes(new Date(), timeZoneOnAnotherDateThanUtc).calendarDate}: Selected the downtown venue.`
     assert.equal(tasksById.get(unnotedTaskId).notes, resolutionNote)
     assert.equal(tasksById.get(notedTaskId).notes, `Waiting for quotes\n${resolutionNote}`)
     assert.equal(tasksById.get(unnotedTaskId).status, 'done')

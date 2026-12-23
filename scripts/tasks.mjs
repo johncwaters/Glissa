@@ -5,7 +5,7 @@ import { isPlainObject, validateStringFields } from '../lib/object-fields.mjs'
 import { resolveDataPath } from '../lib/glissa-paths.mjs'
 import { resolveOperatorTimeZone } from './operator-time-zone.mjs'
 import { isCalendarDate } from '../lib/calendar-date.mjs'
-import { findInstantAtLocalTime } from '../lib/time-zone.mjs'
+import { findInstantAtLocalTime, getLocalDateAndMinutes } from '../lib/time-zone.mjs'
 import { getProfileDirectory } from './profile.mjs'
 
 const taskKinds = new Set(['reminder', 'follow-up', 'todo', 'buy', 'hunt'])
@@ -222,9 +222,10 @@ async function completeTasks(argumentsToParse, taskFilePath) {
 
 async function completeTasksInLedger(taskIds, taskFilePath, resolution = null) {
   const ledger = await readLedger(taskFilePath)
-  const completedAt = new Date().toISOString()
+  const now = new Date()
+  const completedAt = now.toISOString()
   const tasksToComplete = taskIds.map((taskId) => findOpenTask(ledger.tasks, taskId))
-  const resolutionNote = resolution && `resolved ${completedAt.slice(0, 10)}: ${resolution}`
+  const resolutionNote = resolution && `resolved ${getLocalDateAndMinutes(now, resolveOperatorTimeZoneAt(now)).calendarDate}: ${resolution}`
   tasksToComplete.forEach((task) => {
     task.status = 'done'
     task.doneAt = completedAt

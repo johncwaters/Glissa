@@ -440,7 +440,7 @@ export async function runProfileCommand(commandArguments, { profileDirectory = g
   const selectedBlank = await pickBlank({
     profileDirectory: commandOptions.profileDirectory || profileDirectory,
     domain: commandOptions.domain,
-    today: now.toISOString().slice(0, 10),
+    today: formatMachineCalendarDate(now),
     notAskedWithinDays,
   })
   selectedBlank.skipped.forEach((skippedProfilePath) => writeError(skippedProfilePath))
