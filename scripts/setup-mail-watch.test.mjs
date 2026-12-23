@@ -299,6 +299,14 @@ test('the glissa script command creates its data directory, inherits arguments a
     const channelDirectory = join(fixture.temporaryDirectory, 'dev-channel')
     await mkdir(channelDirectory)
     await writeFile(join(channelDirectory, '.env'), 'TELEGRAM_BOT_TOKEN=second-bot\n')
+    await mkdir(join(packageDirectory, 'systemd'))
+    const settingsPath = join(packageDirectory, 'systemd', 'glissa-settings.json')
+    await writeFile(settingsPath, JSON.stringify({ sandbox: { filesystem: { denyRead: [] } } }))
+    const refusedLaunch = await captureTestCommand(process.execPath, [join(packageDirectory, 'bin', 'glissa.mjs'), 'run', '--dev'], {
+      env: buildSetupEnvironment(fixture, { GLISSA_DATA_DIR: '', GLISSA_STATE_DIR: '', GLISSA_DEV_TELEGRAM_DIR: channelDirectory, XDG_DATA_HOME: join(fixture.temporaryDirectory, 'data-home') }),
+    })
+    assert.match(refusedLaunch.stderr, /is not under the sandbox denyRead list/)
+    await writeFile(settingsPath, JSON.stringify({ sandbox: { filesystem: { denyRead: [join(fixture.temporaryDirectory, 'data-home', 'glissa-dev', 'state', 'money')] } } }))
     const execution = await captureTestCommand(process.execPath, [join(packageDirectory, 'bin', 'glissa.mjs'), 'run', '--dev'], {
       env: buildSetupEnvironment(fixture, {
         GLISSA_DATA_DIR: '',

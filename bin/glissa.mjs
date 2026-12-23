@@ -5,7 +5,7 @@ import { constants, homedir, tmpdir } from 'node:os'
 import { basename, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runCommandLine } from '../scripts/command-line.mjs'
-import { canonicalDirectory, resolveGlissaDataDirectory } from '../lib/glissa-paths.mjs'
+import { canonicalDirectory, findMoneyDirectoryOutsideSandboxDenials, resolveGlissaDataDirectory } from '../lib/glissa-paths.mjs'
 
 const packageRoot = fileURLToPath(new URL('..', import.meta.url))
 
@@ -174,7 +174,11 @@ async function runGlissa(commandArguments) {
   await mkdir(dataDirectory, { recursive: true })
   const options = { cwd: dataDirectory, env: environment }
   if (command === 'install-units') return runForegroundChild('bash', [join(packageRoot, 'scripts', 'install-units.sh')], options)
-  if (command === 'serve' || command === 'run') return runForegroundChild(process.execPath, [join(packageRoot, 'scripts', 'serve.mjs')], options)
+  if (command === 'serve' || command === 'run') {
+    const unhiddenMoneyDirectory = findMoneyDirectoryOutsideSandboxDenials(await readFile(join(packageRoot, 'systemd', 'glissa-settings.json'), 'utf8'), environment)
+    if (unhiddenMoneyDirectory) throw new Error(`${unhiddenMoneyDirectory} is not under the sandbox denyRead list in systemd/glissa-settings.json, so Bash could read money figures; add it there or use the default state directory`)
+    return runForegroundChild(process.execPath, [join(packageRoot, 'scripts', 'serve.mjs')], options)
+  }
   const [scriptName, ...scriptArguments] = childArguments
   if (!scriptName || scriptName.includes('/') || scriptName.includes('..') || !['.mjs', '.sh'].includes(extname(scriptName))) return usage()
   const scriptPath = join(packageRoot, 'scripts', scriptName)

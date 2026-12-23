@@ -1003,7 +1003,7 @@ test('uber reads fares only from the newest Uber estimate result in this session
     await writeFile(logFilePath, `${JSON.stringify({ event: 'session_start', session_id: sessionId, transcript_path: transcriptPath })}\n`)
     const runUber = async (commandSessionId = sessionId) => {
       const outputLines = []
-      const exitCode = await runTravelCommand(['uber'], { sessionId: commandSessionId, logFilePath, writeOutput: (line) => outputLines.push(line), writeError: () => {} })
+      const exitCode = await runTravelCommand(['uber'], { sessionId: commandSessionId, logFilePath, environment: {}, writeOutput: (line) => outputLines.push(line), writeError: () => {} })
       return { exitCode, outputLines }
     }
 

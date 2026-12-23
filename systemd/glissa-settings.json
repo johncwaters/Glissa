@@ -2,13 +2,17 @@
   "enabledPlugins": {
     "telegram@claude-plugins-official": true
   },
+  "env": {
+    "NODE_USE_ENV_PROXY": "1",
+    "NODE_OPTIONS": "--disable-warning=UNDICI-EHPA"
+  },
   "permissions": {
     "defaultMode": "auto",
     "allow": [
       "Bash(scripts/gog-calendar.sh *)",
       "Bash(node scripts/tasks.mjs *)",
       "Bash(node scripts/content.mjs *)",
-      "Bash(node scripts/money.mjs *)",
+      "Bash(glissa script money.mjs *)",
       "Bash(node scripts/xpost.mjs *)",
       "mcp__buffer__edit_post",
       "mcp__buffer__delete_post",
@@ -75,5 +79,38 @@
     ]
   },
   "effortLevel": "high",
-  "alwaysThinkingEnabled": true
+  "alwaysThinkingEnabled": true,
+  "sandbox": {
+    "enabled": true,
+    "failIfUnavailable": true,
+    "allowUnsandboxedCommands": false,
+    "excludedCommands": [
+      "glissa script money.mjs",
+      "glissa script money.mjs *",
+      "glissa script travel.mjs uber"
+    ],
+    "filesystem": {
+      "allowWrite": [
+        "~/.local/state/glissa",
+        "/tmp",
+        "~/.local/share/gogcli",
+        "~/.config/gogcli"
+      ],
+      "denyRead": [
+        "~/.local/state/glissa/money",
+        "~/.local/share/glissa-dev/state/money",
+        "~/.claude/projects"
+      ],
+      "allowRead": [
+        "~/.config/glissa/config.json",
+        "~/.config/glissa/travel.env",
+        "~/.config/glissa/gog.env"
+      ]
+    },
+    "network": {
+      "allowedDomains": [
+        "*"
+      ]
+    }
+  }
 }

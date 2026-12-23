@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
 import { readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { judgeBrowseAction, readOperatorTurn } from './browse-judge.mjs';
 import { readRecordedPageHost } from './browse-page-origin.mjs';
@@ -22,7 +22,7 @@ import { readJsonFileSync } from '../lib/json-file.mjs';
 import { logEvent } from '../scripts/log.mjs';
 import { createMemoryWriteInspector, resolveMemoryDirectory } from '../scripts/memory-check.mjs';
 import { isPlainObject } from '../lib/object-fields.mjs';
-import { getMoneyLedgerFilePath, resolveGlissaDataDirectory, resolveRepositoryPath } from '../lib/glissa-paths.mjs';
+import { resolveGlissaDataDirectory, resolveRepositoryPath } from '../lib/glissa-paths.mjs';
 import { readGlissaConfig } from '../scripts/glissa-config.mjs';
 
 const unreadableHookPayloadReason = 'Write policy denies unreadable hook payload.';
@@ -390,7 +390,6 @@ async function run() {
     accountAliases: readConfiguredAccountAliases(),
     enabledModuleNames: readEnabledModuleNames(),
     workingDirectory: payload.cwd,
-    moneyDirectory: dirname(getMoneyLedgerFilePath(process.env)),
     memoryWriteInspector: createMemoryWriteInspector(memoryDirectory),
     readStatedContactText: () => readStatedContactText(process.env),
     isOperatorStartedTurn: () => readOperatorTurnOnce().startedByOperator,

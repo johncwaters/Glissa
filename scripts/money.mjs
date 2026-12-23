@@ -1,7 +1,7 @@
-import { chmod, mkdir } from 'node:fs/promises'
+import { chmod, mkdir, readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { parseArgs } from 'node:util'
-import { addUsageExitCode, isMainModule, readProcessStandardInput, runCommandLine } from './command-line.mjs'
+import { addUsageExitCode, isMainModule, readProcessStandardInput, runCommandLine, unreadableStateExitCode } from './command-line.mjs'
 import { getMoneyLedgerFilePath, resolveGlissaStateDirectory } from '../lib/glissa-paths.mjs'
 import { readJsonFile, withJsonFileLock, writeJsonFileAtomically } from '../lib/json-file.mjs'
 import { logEvent } from './log.mjs'
@@ -27,7 +27,8 @@ const checkWindow = { startMinutes: 8 * 60, endMinutes: 21 * 60 }
 const maxListedTransfers = 15
 const cashAccountTypes = new Set(['CurrentAccount', 'SavingAccount', 'Cash', 'General'])
 const kindNames = Object.keys(listNameByKind).join('|')
-const usageText = `Usage: money.mjs sync | report | plan [--extra <amount>] [--order rate|balance] | set <${kindNames}> --stdin | remove <${kindNames}> <name>`
+const usageText = `Usage: money.mjs sync | report | plan [--extra <amount>] [--order rate|balance] | set <${kindNames}> --file <path> | remove <${kindNames}> <name>`
+const insideSandboxText = 'money.mjs read nothing: run glissa script money.mjs <command> as its own Bash command, with no cd, pipe, redirect, or other command beside it except another money command, because only that form runs outside the sandbox that hides the money file.'
 
 function createEmptyLedger() {
   return { budgets: [], debts: [], rules: [], repeats: [], accounts: [], records: [], history: { readOn: null, triedOn: null, records: [] }, snapshots: [], raised: [], lastSyncedAt: null, lastSyncedOn: null, firstFailedAt: null }
@@ -360,9 +361,11 @@ const runByCommandName = {
     const planOptions = parsePlanOptions(restArguments)
     return describePayoff(await readMoneyLedger(environment), today, planOptions).join('\n')
   },
-  async set({ environment, today, restArguments: [kind, flagName], readStandardInput }) {
-    if (!Object.hasOwn(listNameByKind, kind ?? '') || flagName !== '--stdin') return null
-    const input = parseEntry({ kind, inputText: await readStandardInput(), today })
+  async set({ environment, today, restArguments: [kind, flagName, inputFilePath], readStandardInput }) {
+    if (!Object.hasOwn(listNameByKind, kind ?? '')) return null
+    const readInputText = { '--stdin': readStandardInput, '--file': () => readFile(inputFilePath, 'utf8') }[flagName]
+    if (!readInputText || (flagName === '--file' && !inputFilePath)) return null
+    const input = parseEntry({ kind, inputText: await readInputText(), today })
     const ledger = await updateMoneyLedger(environment, (savedLedger) => addEntry(savedLedger, { kind, input, today }))
     return `Saved the ${kind} ${input.name}.${kind === 'purchase' ? describeSimilarPurchases(ledger, input) : ''}`
   },
@@ -374,6 +377,10 @@ const runByCommandName = {
 }
 
 export async function runMoneyCommand(commandArguments, { environment = process.env, now = new Date(), openWallet = connectToWallet, readStandardInput = readProcessStandardInput, writeOutput = console.log } = {}) {
+  if (environment.SANDBOX_RUNTIME === '1') {
+    writeOutput(insideSandboxText)
+    return unreadableStateExitCode
+  }
   const [commandName, ...restArguments] = commandArguments
   const outputText = Object.hasOwn(runByCommandName, commandName ?? '')
     ? await runByCommandName[commandName]({ environment, now, today: getToday(environment, now), openWallet, restArguments, readStandardInput })

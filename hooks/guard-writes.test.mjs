@@ -920,43 +920,33 @@ test('denies the Wallet launcher, its setup script, and any command naming the W
   }
 });
 
-test('runs the money script only in an operator turn or the money check, and never opens the money file', () => {
+test('runs the money script only in an operator turn or the money check, and leaves files to the sandbox', () => {
   const decideInTurn = (commandText, turnContext) => decideToolPermission('Bash', { command: commandText }, turnContext);
   const operatorTurn = { isOperatorStartedTurn: () => true, readTimerCommandName: () => undefined };
-  const timerTurnOf = (timerCommandName) => ({ isOperatorStartedTurn: () => false, readTimerCommandName: () => timerCommandName });
-
-  for (const commandText of ['node scripts/money.mjs report', 'glissa script money.mjs report']) {
+  const timerTurnOf = (timerCommandName) => ({ isOperatorStartedTurn: () => false, isTimerStartedTurn: () => true, readTimerCommandName: () => timerCommandName });
+  const moneyCalls = ['glissa script money.mjs report', 'glissa script "mon""ey.mjs" report', 'glissa script mon\\ey.mjs report', 'timeout 30 glissa script money.mjs report', 'glissa script money.mjs sync 2>&1', 'node scripts/tasks.mjs list; glissa script money.mjs report', 'node scripts/money.mjs report', '(glissa script money.mjs report)', 'echo $(glissa script money.mjs report)'];
+  assert.equal(decideInTurn('glissa \\\nscript money.mjs report', timerTurnOf('mail-watch')).allow, false);
+  for (const commandText of moneyCalls) {
     assert.deepEqual(decideInTurn(commandText, operatorTurn), { allow: true }, commandText);
     assert.deepEqual(decideInTurn(commandText, timerTurnOf('money')), { allow: true }, commandText);
+    assert.match(decideInTurn(commandText, timerTurnOf('mail-watch')).reason, /only in a turn the operator started or the money check/, commandText);
     assert.equal(decideInTurn(commandText, {}).allow, false, commandText);
   }
-  for (const commandText of ['node scripts/money.mjs report', 'node scripts/"mon""ey.mjs" report', 'node scripts/mon*.mjs report', 'node scripts/*oney* report', 'node scripts/[m]oney.?js report', 'node scripts/{money,x}.mjs report', 'node {x,scripts/mon{ey,}.mjs} report', 'node scripts/{a,{mon,b}ey}.mjs report', 'node scripts/{money,"{",a}.mjs report', 'node scripts/mon{ey.mjs,\\{,x} report', 'node {scripts/money.mjs,report,${HOME}/y}', 'node scripts/{m..m}oney.mjs report', 'node scripts/{[m]on,x}e?.m*s report', `node {scripts/money.mjs,x/{${Array.from({ length: 300 }, (_, choiceIndex) => choiceIndex).join(",")}}}`, 's=money.mjs; node scripts/$s report']) {
-    assert.match(decideInTurn(commandText, timerTurnOf('mail-watch')).reason, /only in a turn the operator started or the money check/, commandText);
+  for (const commandText of ['glissa script travel.mjs uber', 'cd work && node scripts/travel.mjs uber']) {
+    assert.deepEqual(decideInTurn(commandText, operatorTurn), { allow: true }, commandText);
+    assert.match(decideInTurn(commandText, timerTurnOf('money')).reason, /only in a turn the operator started, because it reads the session transcript/, commandText);
+    assert.match(decideInTurn(commandText, timerTurnOf('mail-watch')).reason, /only in a turn the operator started, because it reads the session transcript/, commandText);
   }
   for (const commandText of [
-    'cat ~/.local/state/glissa/money/ledger.json',
-    'cat $stateDirectory/money/purchases.json',
-    'cat ~/.local/state/gl*/m*/l*',
-    'grep -r balance ~/.local/state/glissa',
-    'cd ~/.local/state/glissa && cat money/ledger.json',
-    'cat $GLISSA_STATE_DIR/m*/l*',
-    'grep -rh balance ~/.local',
-    'grep -rh balance $HOME',
-    'find ~ -name "ledger.json" -exec cat {} +',
-    'cat ~/.local/**/l*',
-    'cd ~/.local && cat state/glissa/m*/l*',
-    'cd ~/.local/state/glissa/browser && cat ../m*/l*',
-    'cat ../../state/glissa/m*/l*',
-    'cp -a ~/.local/state /tmp/copy; ls -la',
-    'cp -a $(true)/ /tmp/copy'
+    'cat ~/.claude/projects/p/session/tool-results/mail.txt',
+    'find ~ -name "*.md" -newer x',
+    'grep -rh invoice ~/.local/share/glissa/memory',
+    'for s in scripts/*.mjs; do grep -c logEvent "$s"; done',
+    "grep -o '\"id\":\"[^}]*' tasks.json",
+    "node scripts/tasks.mjs list --json | jq -c '.[] | {id,title,kind,status}'",
+    "sed -i 's/move(2, 430)/move(2, 408)/' shoot.mjs && cp out/picked.png captures/ && ls -la captures"
   ]) {
-    assert.match(decideInTurn(commandText, { ...operatorTurn, workingDirectory: path.join(os.homedir(), '.local/share/glissa') }).reason, /reaches the money file/, commandText);
-  }
-  assert.match(decideInTurn('cat /srv/state/m*/l*', { ...operatorTurn, moneyDirectory: '/srv/state/money' }).reason, /reaches the money file/);
-  const mailWatchTurn = { ...timerTurnOf('mail-watch'), isTimerStartedTurn: () => true };
-  assert.match(decideInTurn('grep -h net ~/.claude/projects/p/yesterday.jsonl', mailWatchTurn).reason, /session transcripts/);
-  for (const commandText of ['cat ~/.local/state/glissa/serve-state.json', 'cat ~/.claude/projects/p/session/tool-results/mail.txt', 'ls skills/*/*', "node scripts/tasks.mjs list --json | jq -c '.[] | {id,title,kind,status}'", "node -e 'show({id:x.id,source:x.source,title:x.title,doneAt:x.doneAt})'", "node scripts/tasks.mjs list --json | grep -o '\"id\":\"\\(91m4\\|d0cn\\)\"[^}]*'", "sed -i 's/move(2, 430)/move(2, 408)/' shoot.mjs && cp out/picked.png captures/ && ls -la captures"]) {
-    assert.deepEqual(decideInTurn(commandText, mailWatchTurn), { allow: true }, commandText);
+    assert.deepEqual(decideInTurn(commandText, timerTurnOf('mail-watch')), { allow: true }, commandText);
   }
 });
 

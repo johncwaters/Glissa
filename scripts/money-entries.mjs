@@ -104,9 +104,17 @@ function linkAccount(kind, input, accounts) {
   return { [idFieldName]: matchedAccounts[0].id }
 }
 
+function parseEntryJson(inputText) {
+  try {
+    return JSON.parse(inputText)
+  } catch {
+    throw new Error('The entry is not valid JSON')
+  }
+}
+
 export function parseEntry({ kind, inputText, today }) {
-  const statedInput = JSON.parse(inputText)
-  if (!isPlainObject(statedInput)) throw new Error('Standard input must be one JSON object')
+  const statedInput = parseEntryJson(inputText)
+  if (!isPlainObject(statedInput)) throw new Error('The entry must be one JSON object')
   const unknownFieldNames = Object.keys(statedInput).filter((fieldName) => !fieldNamesByKind[kind].includes(fieldName))
   if (unknownFieldNames.length > 0) throw new Error(`Unknown ${kind} fields: ${unknownFieldNames.join(', ')}`)
   const input = completeInputByKind[kind]?.(statedInput, today) ?? statedInput

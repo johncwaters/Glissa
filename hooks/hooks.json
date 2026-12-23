@@ -81,7 +81,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"This Uber result hides its fares from you. Before replying, run node scripts/travel.mjs uber and quote the fare range, pickup wait, trip minutes, and quote time it prints, as travel-search Ride quotes says.\"}}'"
+            "command": "echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"This Uber result hides its fares from you. Before replying, run glissa script travel.mjs uber and quote the fare range, pickup wait, trip minutes, and quote time it prints, as travel-search Ride quotes says.\"}}'"
           }
         ]
       }

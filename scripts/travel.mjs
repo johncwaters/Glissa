@@ -776,14 +776,14 @@ export async function runTravelCommand(commandArguments, {
   writeError = console.error,
   readStandardInput = readProcessStandardInput,
   sessionId = process.env.CLAUDE_CODE_SESSION_ID,
-  logFilePath = getLogFilePath(),
+  logFilePath = getLogFilePath(), environment = process.env,
 } = {}) {
   const [command, ...argumentsToParse] = commandArguments
   let secretValues = []
   try {
     if (!Object.hasOwn(commandInputFields, command)) throw new TravelUsageError('Unknown command')
     const isInputless = inputlessCommands.has(command)
-    if (isInputless && argumentsToParse.length !== 0) throw new TravelUsageError(`usage: travel.mjs ${command}`)
+    if (isInputless && (argumentsToParse.length !== 0 || environment.SANDBOX_RUNTIME === '1')) throw new TravelUsageError(`usage: glissa script travel.mjs ${command}, run as its own Bash command with no argument, cd, pipe, or other command beside it, because only that form runs outside the sandbox that hides the transcript`)
     if (!isInputless && (argumentsToParse.length !== 1 || argumentsToParse[0] !== '--stdin')) throw new TravelUsageError(`usage: travel.mjs ${command} --stdin < input.json`)
     const travelInput = isInputless ? {} : validateCommandInput(command, await readTravelInput(command, readStandardInput), now)
     const credentials = command === 'maplink' || isInputless ? {} : await loadTravelCredentials(envFilePath)
