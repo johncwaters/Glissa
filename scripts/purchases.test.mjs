@@ -131,6 +131,10 @@ test('store orders with no charge in Wallet are reported by count and total, wit
     assert.match(report, /Target orders with no charge in Wallet within 14 days: 2 since 2026-09-23, worth \$80\.00, not in any spending figure/)
     assert.doesNotMatch(report, /Chewy orders with no charge/)
     assert.match(report, /2026-11: income \$0\.00, spending \$40\.00/)
+    await run(['set', 'rule', '--stdin'], { input: { name: 'Target card payments', note: 'no such note', treatAs: 'spending', store: 'Target RedCard' } })
+    assert.match(await run(['report']), /Target orders with no charge/)
+    await run(['set', 'rule', '--stdin'], { input: { name: 'Target card payments', note: 'target card payment' } })
+    assert.doesNotMatch(await run(['report']), /Target orders with no charge/)
   })
 })
 

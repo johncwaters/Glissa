@@ -1,5 +1,5 @@
 import { addDays, countDaysBetween } from '../lib/calendar-date.mjs'
-import { averageMonthDays, chargeClasses, classifyRecords, findMedian, formatMoney } from './money-math.mjs'
+import { averageMonthDays, chargeClasses, classifyRecords, findMedian, formatMoney, matchesRule } from './money-math.mjs'
 
 const minPurchaseDays = 3
 const maxListedPurchases = 5
@@ -58,11 +58,15 @@ function listChargeDays(ledger, store) {
 function findOrdersWithoutCharge(ledger) {
   const oldestRecordDay = findEarliestDay(ledger.records)
   if (!oldestRecordDay || !ledger.lastSyncedOn) return []
+  const storeTextsPaidByRule = ledger.rules
+    .filter((rule) => rule.store && chargeClasses.has(rule.treatAs) && ledger.records.some((record) => matchesRule(rule, record)))
+    .map(({ store }) => toMatchText(store))
   const orders = groupMailsByOrder(ledger)
     .filter((mailsOfOneOrder) => listOrderPurchases(mailsOfOneOrder).some(({ quantity }) => quantity > 0))
     .map((mailsOfOneOrder) => mailsOfOneOrder.filter(({ isRefund }) => !isRefund))
     .map((boughtMails) => ({ store: boughtMails[0].store, day: findEarliestDay(boughtMails), total: boughtMails.find(({ total }) => total !== null)?.total ?? null }))
     .filter(({ day }) => day >= oldestRecordDay && addDays(day, maxDaysUntilCharge) <= ledger.lastSyncedOn)
+    .filter(({ store }) => !storeTextsPaidByRule.some((storeText) => storeText.includes(toMatchText(store))))
   const chargeDaysByStore = new Map([...new Set(orders.map(({ store }) => store))].map((store) => [store, listChargeDays(ledger, store)]))
   return orders.filter(({ store, day }) => !chargeDaysByStore.get(store).some((chargeDay) => chargeDay >= addDays(day, -maxDaysChargedBeforeMail) && chargeDay <= addDays(day, maxDaysUntilCharge)))
 }
