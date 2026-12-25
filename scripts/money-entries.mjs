@@ -44,7 +44,8 @@ const validateByKind = {
   },
   rule(rule) {
     requireChoice(rule, 'treatAs', ['transfer', 'spending', 'fixed', 'debt', 'income'])
-    requireOptional(rule, ['payee', 'note', 'category', 'account'], requireText)
+    requireOptional(rule, ['payee', 'note', 'category', 'account', 'budgetCategory', 'store'], requireText)
+    if (rule.treatAs === 'transfer' && rule.budgetCategory) throw new Error('a transfer counts in no budget, so it takes no budgetCategory')
     if (!rule.payee && !rule.note && !rule.category && !rule.account) throw new Error('a rule needs a payee, note, category, or account')
   },
   staple(staple) {
@@ -75,7 +76,7 @@ const validateByKind = {
 const fieldNamesByKind = {
   budget: ['name', 'amount', 'period', 'categories'],
   debt: ['name', 'kind', 'payment', 'ratePercent', 'balance', 'asOf', 'isEstimated', 'payee', 'walletAccount'],
-  rule: ['name', 'treatAs', 'payee', 'note', 'category', 'account'],
+  rule: ['name', 'treatAs', 'payee', 'note', 'category', 'account', 'budgetCategory', 'store'],
   staple: ['name', 'words'],
   purchase: ['store', 'day', 'total', 'items'],
   repeat: ['name', 'payee', 'note', 'amount'],

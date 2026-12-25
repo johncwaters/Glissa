@@ -105,6 +105,38 @@ test('a missed card payment, cash, and a named leftover are each placed, and a p
   })
 })
 
+test('a card Wallet cannot read counts its payments, missed card side included, under the stated category, and its own entries nowhere', async () => {
+  const storeCardRecords = [
+    ['2026-09-10', 'expense', 'Shopping', 'Store', 'card', -50],
+    ['2026-10-27', 'expense', 'Transfer', 'Store', 'checking', -180, { note: 'STORE CARD PMT', transferType: 'unpaired' }],
+    ['2026-11-17', 'expense', 'Transfer', 'Store', 'checking', -420, { note: 'STORE CARD PMT', transferType: 'paired' }],
+    ['2026-11-17', 'income', 'Transfer', 'Store', 'card', 420, { note: 'STORE CARD PMT', transferType: 'paired' }],
+    ['2026-12-02', 'expense', 'Transfer', 'Store', 'checking', -480, { note: 'STORE CARD PMT', transferType: 'paired' }],
+    ['2026-12-02', 'income', 'Transfer', 'Store', 'card', 480, { note: 'STORE CARD PMT', transferType: 'paired' }],
+    ['2026-12-13', 'expense', 'Fuel', null, 'card', -900],
+  ]
+  await withMoney(async ({ run }) => {
+    await run(['sync'], { walletRecords: storeCardRecords })
+    await run(['set', 'budget', '--stdin'], { input: { name: 'Shopping', amount: 1000, period: 'month', categories: ['Shopping'] } })
+    await run(['set', 'budget', '--stdin'], { input: { name: 'Fuel', amount: 100, period: 'month', categories: ['Fuel'] } })
+    assert.match(await run(['report']), /Fuel 2026-12-01 to 2026-12-31: spent \$900\.00/)
+    await run(['set', 'rule', '--stdin'], { input: { name: 'Store card entries', account: 'Card', treatAs: 'transfer' } })
+    await run(['set', 'rule', '--stdin'], { input: { name: 'Store card payments', account: 'Checking', note: 'store card pmt', treatAs: 'spending', budgetCategory: 'Shopping', store: 'Store' } })
+    const report = await run(['report'])
+    assert.match(report, /2026-09: income \$0\.00, spending \$0\.00 /)
+    assert.match(report, /2026-10: income \$0\.00, spending \$180\.00 /)
+    assert.match(report, /2026-11: income \$0\.00, spending \$420\.00 .*unclassified transfers out \$0\.00/)
+    assert.match(report, /Shopping 2026-12-01 to 2026-12-31: spent \$480\.00 of \$1,000\.00/)
+    assert.match(report, /Fuel 2026-12-01 to 2026-12-31: spent \$0\.00/)
+    await run(['set', 'budget', '--stdin'], { input: { name: 'Store', amount: 1000, period: 'month', categories: ['Store purchases'] } })
+    await run(['set', 'rule', '--stdin'], { input: { name: 'Store card payments', budgetCategory: 'Store purchases' } })
+    await run(['sync'], { walletRecords: storeCardRecords })
+    assert.doesNotMatch(await run(['report']), /unlinked: budget Store /)
+    assert.match(report, /Store card payments: store card pmt \/ Checking counts as spending under Shopping, paying for Store orders/)
+    await assert.rejects(run(['set', 'rule', '--stdin'], { input: { name: 'Bad', account: 'Card', treatAs: 'transfer', budgetCategory: 'Shopping' } }), /takes no budgetCategory/)
+  })
+})
+
 test('equal amounts never hide cash, income, a purchase, or a transfer the operator has named', async () => {
   const lookalikeRecords = [
     ['2026-11-03', 'expense', 'Transfer', null, 'checking', -100, { note: 'ATM Withdrawal', transferType: 'unpaired' }],

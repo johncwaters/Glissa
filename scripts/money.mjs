@@ -131,7 +131,8 @@ function addSnapshot(ledger, today) {
 }
 
 function measureCurrentBudgets(ledger, today) {
-  return ledger.budgets.map((budget) => measureBudget(budget, ledger.records, getPeriod(budget.period, today), today))
+  const classifiedRecords = classifyRecords(ledger)
+  return ledger.budgets.map((budget) => measureBudget(budget, classifiedRecords, getPeriod(budget.period, today), today))
 }
 
 function listCurrentItemKeys(ledger, today) {
@@ -143,7 +144,7 @@ function listCurrentItemKeys(ledger, today) {
 }
 
 function listUnlinkedNames(ledger) {
-  const seenCategories = new Set(ledger.records.map((record) => record.category.toLowerCase()))
+  const seenCategories = new Set(classifyRecords(ledger).map((record) => record.category.toLowerCase()))
   const openAccountIds = new Set(ledger.accounts.filter((account) => !account.isArchived).map((account) => account.id))
   const namesOfUnseenCategories = ledger.budgets.flatMap((budget) =>
     budget.categories.filter((category) => !seenCategories.has(category.toLowerCase())).map((category) => `budget ${budget.name} category ${category}`)
@@ -237,11 +238,12 @@ function describeCashFlow(label, summary) {
 function describeBudgets(ledger, today) {
   if (ledger.budgets.length === 0) return ['No budget is set.']
   if (!ledger.lastSyncedOn) return ['Not measured, because Wallet records are not read yet.']
+  const classifiedRecords = classifyRecords(ledger)
   return ledger.budgets.flatMap((budget) => {
     const currentPeriod = getPeriod(budget.period, today)
     const previousPeriod = getPeriod(budget.period, addDays(currentPeriod.start, -1))
     return [currentPeriod, previousPeriod].map((period) => {
-      const measured = measureBudget(budget, ledger.records, period, today)
+      const measured = measureBudget(budget, classifiedRecords, period, today)
       return `${budget.name} ${period.start} to ${period.end}: spent ${formatMoney(measured.spent)} of ${formatMoney(measured.limit)}, left ${formatMoney(measured.left)}${period === currentPeriod ? `, ${measured.daysLeft} days after ${today}, ${measured.level}` : ''}`
     })
   })
@@ -312,7 +314,11 @@ function describeAccounts(ledger) {
 }
 
 function describeRules(ledger) {
-  return ledger.rules.map((rule) => `${rule.name}: ${[rule.payee, rule.note, rule.category, rule.account].filter(Boolean).join(' / ')} counts as ${rule.treatAs}`)
+  return ledger.rules.map((rule) => [
+    `${rule.name}: ${[rule.payee, rule.note, rule.category, rule.account].filter(Boolean).join(' / ')} counts as ${rule.treatAs}`,
+    rule.budgetCategory && ` under ${rule.budgetCategory}`,
+    rule.store && `, paying for ${rule.store} orders`,
+  ].filter(Boolean).join(''))
 }
 
 function listRepeatingCharges(ledger, readOn) {

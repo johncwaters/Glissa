@@ -44,9 +44,9 @@ function isSameText(firstText, secondText) {
   return firstText.toLowerCase() === secondText.toLowerCase()
 }
 
-export function measureBudget(budget, records, period, today) {
-  const spent = -sumAmounts(records.filter((row) =>
-    row.day >= period.start && row.day <= period.end
+export function measureBudget(budget, classifiedRecords, period, today) {
+  const spent = -sumAmounts(classifiedRecords.filter((row) =>
+    !row.isTransferByRule && row.day >= period.start && row.day <= period.end
     && budget.categories.some((category) => isSameText(category, row.category))
   )) || 0
   const daysLeft = Math.max(0, countDaysBetween(today, period.end))
@@ -118,13 +118,17 @@ function findOwnTransferIds(records, cardAccountIds) {
   return new Set([...matchedIds, ...[...paymentsMissingCardSide, ...pairedRecords].map((record) => record.id)])
 }
 
-function getSavedClass(record, { rules, debts }) {
+function placeByRule(rule) {
+  return { class: rule.treatAs, isTransferByRule: rule.treatAs === 'transfer', ...(rule.budgetCategory ? { category: rule.budgetCategory } : {}) }
+}
+
+function getSavedPlacement(record, { rules, debts }) {
   const matchedRule = rules.find((rule) => matchesRule(rule, record))
-  if (matchedRule) return matchedRule.treatAs
+  if (matchedRule) return placeByRule(matchedRule)
   const paidDebt = debts.find((debt) => debt.payee && matchesRule({ payee: debt.payee }, record))
   if (!paidDebt) return null
-  if (record.recordType === 'income') return 'transfer'
-  return paidDebt.kind === 'fixed' ? 'fixed' : 'debt'
+  if (record.recordType === 'income') return { class: 'transfer' }
+  return { class: paidDebt.kind === 'fixed' ? 'fixed' : 'debt' }
 }
 
 function classifyByWallet(record, { cardAccountIds, ownTransferIds }) {
@@ -138,9 +142,9 @@ function classifyByWallet(record, { cardAccountIds, ownTransferIds }) {
 
 export function classifyRecords({ records, rules, debts, accounts }) {
   const cardAccountIds = listCardAccountIds(accounts)
-  const savedClassById = new Map(records.map((record) => [record.id, getSavedClass(record, { rules, debts })]))
-  const ownTransferIds = findOwnTransferIds(records.filter((record) => savedClassById.get(record.id) === null), cardAccountIds)
-  return records.map((record) => ({ ...record, class: savedClassById.get(record.id) ?? classifyByWallet(record, { cardAccountIds, ownTransferIds }) }))
+  const savedPlacementById = new Map(records.map((record) => [record.id, getSavedPlacement(record, { rules, debts })]))
+  const ownTransferIds = findOwnTransferIds(records.filter((record) => savedPlacementById.get(record.id) === null), cardAccountIds)
+  return records.map((record) => ({ ...record, ...(savedPlacementById.get(record.id) ?? { class: classifyByWallet(record, { cardAccountIds, ownTransferIds }) }) }))
 }
 
 export function summarizeMonth(classifiedRecords, calendarMonth) {
