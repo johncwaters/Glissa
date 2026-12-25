@@ -3,7 +3,7 @@ Description=Daily profile archive and memory snapshot
 OnFailure=glissa-alert@housekeep.service
 
 [Service]
-Environment=PATH=%h/.bun/bin:%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=%h/.bun/bin:%h/.local/share/mise/shims:%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
 Type=oneshot
 SuccessExitStatus=5
 EnvironmentFile=-%h/.config/glissa/local.env
