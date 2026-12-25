@@ -1,7 +1,7 @@
-import { mkdir } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { addUsageExitCode, isMainModule, readProcessStandardInput, runCommandLine } from './command-line.mjs'
-import { readJsonFile, withJsonFileLock, writeJsonFileAtomically } from '../lib/json-file.mjs'
+import { readJsonFile, withJsonFileLock, writeJsonFileAtomically, writePrivateFileAtomically } from '../lib/json-file.mjs'
 import { isPlainObject } from '../lib/object-fields.mjs'
 import { resolveDataPath } from '../lib/glissa-paths.mjs'
 
@@ -12,6 +12,17 @@ const seedWindowMs = 86_400_000
 class WatchUsageError extends Error {}
 
 class WatchStateError extends Error {}
+
+const mailDigestKeptMs = 7 * 86_400_000
+const mailDigestGistMaximumLength = 200
+const mailDigestHeading = '# Mail the watch read in the last 7 days, oldest read first'
+const mailDigestLinePattern = /^- (\S+) /
+const mailDigestFieldPattern = /^[^\s]+$/
+const mailDigestMessagePattern = /\(received (\S+), thread (\S+)\)$/
+
+export function getMailDigestFilePath(environment = process.env) {
+  return environment.GLISSA_MAIL_DIGEST_FILE || resolveDataPath(environment, 'context', 'mail.md')
+}
 
 export function getWatchStateFilePath(environment = process.env) {
   return environment.GLISSA_WATCH_STATE_FILE || resolveDataPath(environment, 'context/watch-state.json')
@@ -252,15 +263,58 @@ export async function pollTrackedFlights({ watchStateFilePath = getWatchStateFil
   })
 }
 
-export async function runWatchCommand(commandArguments, { watchStateFilePath = getWatchStateFilePath(), now = new Date(), writeOutput = console.log, writeError = console.error, readStandardInput = readProcessStandardInput } = {}) {
-  const [command, ...argumentsToParse] = commandArguments
+function collapseToOneLine(text, maximumLength) {
+  return String(text).replace(/\s+/g, ' ').trim().slice(0, maximumLength)
+}
+
+function readDigestInputLine(digestInputLine, readAt) {
+  const { account, receivedAt, sender, gist, threadId } = isPlainObject(digestInputLine) ? digestInputLine : {}
+  const receivedAtMs = Date.parse(receivedAt)
+  const isValid = mailDigestFieldPattern.test(account ?? '') && mailDigestFieldPattern.test(threadId ?? '') && typeof receivedAt === 'string' && !Number.isNaN(receivedAtMs)
+    && typeof sender === 'string' && sender.trim() !== '' && typeof gist === 'string' && gist.trim() !== ''
+  if (!isValid) throw new WatchUsageError('digest requires lines of {account, receivedAt, sender, gist, threadId}, receivedAt an ISO time and account and threadId without spaces')
+  return `- ${readAt} ${account} ${collapseToOneLine(sender, 120)}: ${collapseToOneLine(gist, mailDigestGistMaximumLength)} (received ${new Date(receivedAtMs).toISOString()}, thread ${threadId})`
+}
+
+async function readMailDigestLines(mailDigestFilePath) {
   try {
-    if (command === 'cursor') return await showCursor(argumentsToParse, watchStateFilePath, now, writeOutput)
-    if (command === 'advance') return await advanceCursor(argumentsToParse, watchStateFilePath, readStandardInput)
-    if (command === 'track') return await trackFlight(argumentsToParse, watchStateFilePath, readStandardInput)
-    if (command === 'flight-changes') return await showFlightChanges(argumentsToParse, watchStateFilePath, writeOutput)
-    if (command === 'flight-told') return await settleToldFlightChanges(argumentsToParse, watchStateFilePath, readStandardInput)
-    throw new WatchUsageError('Unknown command')
+    return (await readFile(mailDigestFilePath, 'utf8')).split('\n').filter((line) => mailDigestLinePattern.test(line))
+  } catch (error) {
+    if (error?.code === 'ENOENT') return []
+    throw error
+  }
+}
+
+async function appendMailDigest(argumentsToParse, mailDigestFilePath, now, readStandardInput) {
+  parseStandardInputArguments(argumentsToParse, 'digest')
+  const { lines } = await readStandardInputObject(readStandardInput)
+  if (!Array.isArray(lines)) throw new WatchUsageError('digest requires {"lines": [...]}')
+  const newLines = lines.map((digestInputLine) => readDigestInputLine(digestInputLine, now.toISOString()))
+  const oldestKeptMs = now.getTime() - mailDigestKeptMs
+  await mkdir(dirname(mailDigestFilePath), { recursive: true })
+  return withJsonFileLock(mailDigestFilePath, async () => {
+    const lineByMessage = new Map([...(await readMailDigestLines(mailDigestFilePath)), ...newLines].map((line) => [mailDigestMessagePattern.exec(line)?.slice(1).join(' ') ?? line, line]))
+    const keptLines = [...lineByMessage.values()]
+      .filter((line) => Date.parse(mailDigestLinePattern.exec(line)[1]) >= oldestKeptMs)
+      .sort((firstLine, secondLine) => firstLine.localeCompare(secondLine))
+    await writePrivateFileAtomically(mailDigestFilePath, `${mailDigestHeading}\n\n${keptLines.join('\n')}${keptLines.length > 0 ? '\n' : ''}`)
+    return 0
+  })
+}
+
+export async function runWatchCommand(commandArguments, { watchStateFilePath = getWatchStateFilePath(), mailDigestFilePath = getMailDigestFilePath(), now = new Date(), writeOutput = console.log, writeError = console.error, readStandardInput = readProcessStandardInput } = {}) {
+  const [command, ...argumentsToParse] = commandArguments
+  const runByCommand = {
+    cursor: () => showCursor(argumentsToParse, watchStateFilePath, now, writeOutput),
+    advance: () => advanceCursor(argumentsToParse, watchStateFilePath, readStandardInput),
+    track: () => trackFlight(argumentsToParse, watchStateFilePath, readStandardInput),
+    'flight-changes': () => showFlightChanges(argumentsToParse, watchStateFilePath, writeOutput),
+    digest: () => appendMailDigest(argumentsToParse, mailDigestFilePath, now, readStandardInput),
+    'flight-told': () => settleToldFlightChanges(argumentsToParse, watchStateFilePath, readStandardInput),
+  }
+  try {
+    if (!Object.hasOwn(runByCommand, command)) throw new WatchUsageError('Unknown command')
+    return await runByCommand[command]()
   } catch (error) {
     if (error instanceof WatchUsageError) {
       writeError(error.message)

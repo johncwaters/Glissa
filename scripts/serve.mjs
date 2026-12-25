@@ -10,6 +10,7 @@ import { isMainModule, runCommandLine } from './command-line.mjs'
 import { promptsByMode } from './dispatch-modes.mjs'
 import { readJsonFile, writeJsonFileAtomically, writePrivateFileAtomically } from '../lib/json-file.mjs'
 import { logEvent } from './log.mjs'
+import { isHoldActive, readSavedHold } from '../lib/serve-hold.mjs'
 import { isModuleEnabled, readGlissaConfig } from './glissa-config.mjs'
 import { formatLocalTimestamp, getLocalDateAndMinutes } from '../lib/time-zone.mjs'
 import { resolveOperatorTimeZone } from './operator-time-zone.mjs'
@@ -198,7 +199,7 @@ async function ensureScriptsSymlink(dataDirectory, packageRoot) {
   await symlink(packageScriptsPath, scriptsPath)
 }
 
-async function readPersonaText(configDirectory, packageRoot) {
+export async function readPersonaText(configDirectory, packageRoot) {
   try {
     return await readFile(join(configDirectory, 'persona.md'), 'utf8')
   } catch (error) {
@@ -251,11 +252,6 @@ async function removeSocket(socketPath) {
   } catch (error) {
     if (error?.code !== 'ENOENT') throw error
   }
-}
-
-function readSavedHold(savedHold) {
-  if (typeof savedHold?.until !== 'string' || typeof savedHold.reason !== 'string') return null
-  return { until: savedHold.until, reason: savedHold.reason, isAlerted: savedHold.isAlerted === true }
 }
 
 export async function readServeState(stateFilePath) {
@@ -668,7 +664,7 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
       logEvent('serve', 'dispatch_rejected', { reason: 'unknown mode' })
       return `${rejectedDispatchAnswerPrefix}unknown mode`
     }
-    if (Date.now() < Date.parse(serveState.hold?.until ?? '')) {
+    if (isHoldActive(serveState.hold, Date.now())) {
       logEvent('serve', 'dispatch_held', { mode, held_until: serveState.hold.until })
       return heldDispatchAnswer
     }

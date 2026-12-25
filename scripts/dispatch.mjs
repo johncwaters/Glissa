@@ -1,12 +1,15 @@
 import { execFile } from 'node:child_process'
-import { readFile, stat } from 'node:fs/promises'
+import { mkdir, readFile, stat } from 'node:fs/promises'
 import { createConnection } from 'node:net'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { isMainModule, runCommandLine } from './command-line.mjs'
 import { getChangelogFilePath, getContentFilePath, isChangelogPostDue } from './content.mjs'
-import { resolveDataPath, resolveGlissaConfigFilePath, resolveRepositoryPath } from '../lib/glissa-paths.mjs'
+import { resolveDataPath, resolveGlissaConfigDirectory, resolveGlissaConfigFilePath, resolveGlissaDataDirectory, resolveRepositoryPath } from '../lib/glissa-paths.mjs'
+import { readJsonFile, writePrivateFileAtomically } from '../lib/json-file.mjs'
+import { isHoldActive } from '../lib/serve-hold.mjs'
 import { isModuleEnabled, readGlissaConfig } from './glissa-config.mjs'
+import { promptsByMode } from './dispatch-modes.mjs'
 import { logEvent } from './log.mjs'
 import { isMoneyMessageDue } from './money.mjs'
 import { getLocalDateAndMinutes } from '../lib/time-zone.mjs'
@@ -19,8 +22,11 @@ import {
   alreadyQueuedDispatchAnswer,
   heldDispatchAnswer,
   queuedDispatchAnswer,
+  readPersonaText,
   readServeState,
   rejectedDispatchAnswerPrefix,
+  renderMcpServers,
+  renderSystemPrompt,
   resolveGlissaDirectories,
   resolveDispatchSocketPath,
   resolveServeStateFilePath,
@@ -44,6 +50,10 @@ const meetingLeadMs = 10 * 60_000
 const longestMeetingMs = 6 * 3_600_000
 const calendarReadTimeoutMs = 60_000
 const pushedTaskKinds = new Set(['reminder', 'hunt'])
+const separateWatchTimeoutMs = 240_000
+const separateWatchModel = 'sonnet'
+const separateWatchMaximumOutputBytes = 16 * 1024 * 1024
+const refusalOnlyTheOperatorOrAResetCanFixPattern = /usage limit|rate limit|authenticat|log ?in|credit balance|billing|account (is )?on hold/i
 
 async function readModifiedTimeMs(filePath) {
   try {
@@ -144,8 +154,12 @@ async function hasTrackedFlightChange({ environment, now }) {
   }
 }
 
-async function hasWatchWorkForSession({ environment, now, profileDirectory }) {
+async function findWatchWork({ environment, now, profileDirectory }) {
   const hasFlightChange = await hasTrackedFlightChange({ environment, now })
+  return { hasFlightChange, hasMailWork: await hasMailWorkForWatch({ environment, now, profileDirectory }) }
+}
+
+async function hasMailWorkForWatch({ environment, now, profileDirectory }) {
   let accountAliases
   let watchState
   try {
@@ -178,7 +192,7 @@ async function hasWatchWorkForSession({ environment, now, profileDirectory }) {
       logEvent('dispatch', 'watch_check_failed', { account: accountAlias, reason: String(error?.code ?? error?.message ?? 'unknown') })
     }
   }
-  if (hasNewMail || hasFlightChange) return true
+  if (hasNewMail) return true
   try {
     return await isSituationPruningDue({ environment, now })
   } catch {
@@ -258,17 +272,101 @@ async function isModuleMessageDue({ mode, moduleName, environment, isDue }) {
   return false
 }
 
-export async function runDispatch(commandArguments, { environment = process.env, now = new Date(), profileDirectory = getProfileDirectory(environment), isMoneyDue = isMoneyMessageDue } = {}) {
-  const [mode] = commandArguments
-  if (!mode) return 2
-  if (mode === 'tasks' && !(await getDueTasks(getTaskFilePath(environment), now)).some((task) => pushedTaskKinds.has(task.kind))) return 0
-  if (mode === 'watch' && !(await hasWatchWorkForSession({ environment, now, profileDirectory }))) return 0
-  if (mode === 'changelog' && !(await isModuleMessageDue({
-    mode, moduleName: 'changelog', environment,
-    isDue: () => isChangelogPostDue({ contentFilePath: getContentFilePath(environment), changelogFilePath: getChangelogFilePath(environment), now }),
-  }))) return 0
-  if (mode === 'money' && !(await isModuleMessageDue({ mode, moduleName: 'wallet', environment, isDue: () => isMoneyDue({ environment, now }) }))) return 0
-  if (mode === 'surface' && !(await isSurfaceMoment({ environment, now, profileDirectory }))) return 0
+async function isSessionHeld(environment, now) {
+  const { stateDirectory } = resolveGlissaDirectories(environment)
+  const { hold } = await readServeState(resolveServeStateFilePath(stateDirectory))
+  return isHoldActive(hold, now.getTime())
+}
+
+async function writeSeparateWatchLaunchFiles(environment) {
+  const packageRoot = resolveRepositoryPath()
+  const configDirectory = resolveGlissaConfigDirectory(environment)
+  const config = readGlissaConfig(resolveGlissaConfigFilePath(environment))
+  const launchDirectory = join(resolveGlissaDataDirectory(environment), 'launch')
+  await mkdir(launchDirectory, { recursive: true })
+  const settings = await readJsonFile(join(packageRoot, 'systemd', 'glissa-settings.json'))
+  delete settings.enabledPlugins
+  const mailServers = Object.fromEntries(Object.entries(renderMcpServers(config, packageRoot)).filter(([serverName]) => serverName.startsWith('gog_')))
+  const launchFilePaths = {
+    settingsPath: join(launchDirectory, 'watch-settings.json'),
+    mcpConfigPath: join(launchDirectory, 'watch-mcp.json'),
+    systemPromptPath: join(launchDirectory, 'watch-system-prompt.md'),
+  }
+  const runtimeText = await readFile(join(packageRoot, 'prompts', 'runtime.md'), 'utf8')
+  const personaText = await readPersonaText(configDirectory, packageRoot)
+  await writePrivateFileAtomically(launchFilePaths.settingsPath, `${JSON.stringify(settings, null, 2)}\n`)
+  await writePrivateFileAtomically(launchFilePaths.mcpConfigPath, `${JSON.stringify({ mcpServers: mailServers }, null, 2)}\n`)
+  await writePrivateFileAtomically(launchFilePaths.systemPromptPath, renderSystemPrompt({ config, runtimeText, personaText }))
+  return { packageRoot, ...launchFilePaths }
+}
+
+function buildSeparateWatchArguments({ packageRoot, settingsPath, mcpConfigPath, systemPromptPath }) {
+  return [
+    '-p', promptsByMode.watch,
+    '--model', separateWatchModel,
+    '--output-format', 'json',
+    '--setting-sources', '',
+    '--settings', settingsPath,
+    '--plugin-dir', packageRoot,
+    '--strict-mcp-config',
+    '--mcp-config', mcpConfigPath,
+    '--append-system-prompt-file', systemPromptPath,
+  ]
+}
+
+function readRunOutcome(stdout) {
+  try {
+    return JSON.parse(stdout)
+  } catch {
+    return null
+  }
+}
+
+function logSeparateWatchOutcome({ runOutcome, startedAtMs, failureReason }) {
+  const runFields = { mode: 'watch', duration_ms: Date.now() - startedAtMs, turns: runOutcome?.num_turns ?? null, cost_usd: runOutcome?.total_cost_usd ?? null }
+  if (runOutcome?.is_error === false && failureReason === null) {
+    logEvent('dispatch', 'watch_ran', runFields)
+    return 0
+  }
+  const reason = String(runOutcome?.result ?? failureReason ?? runOutcome?.subtype ?? 'run error').slice(0, 200)
+  if (refusalOnlyTheOperatorOrAResetCanFixPattern.test(reason)) {
+    logEvent('dispatch', 'watch_refused', { ...runFields, reason })
+    return 0
+  }
+  logEvent('dispatch', 'failed', { ...runFields, reason })
+  return 3
+}
+
+async function runSeparateWatch({ environment, now }) {
+  if (await isSessionHeld(environment, now)) {
+    logEvent('dispatch', 'skipped', { mode: 'watch', reason: 'held' })
+    return 0
+  }
+  const startedAtMs = Date.now()
+  try {
+    const launchFiles = await writeSeparateWatchLaunchFiles(environment)
+    const { stdout } = await executeFile(environment.GLISSA_CLAUDE_COMMAND || 'claude', buildSeparateWatchArguments(launchFiles), {
+      cwd: resolveGlissaDataDirectory(environment),
+      env: { ...environment, GLISSA_RUNTIME_SESSION: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' },
+      timeout: separateWatchTimeoutMs,
+      killSignal: 'SIGKILL',
+      maxBuffer: separateWatchMaximumOutputBytes,
+    })
+    return logSeparateWatchOutcome({ runOutcome: readRunOutcome(stdout), startedAtMs, failureReason: null })
+  } catch (error) {
+    const failureReason = error?.killed ? 'timed out' : String(error?.code ?? error?.message ?? 'unknown')
+    return logSeparateWatchOutcome({ runOutcome: readRunOutcome(error?.stdout ?? ''), startedAtMs, failureReason })
+  }
+}
+
+async function runWatchTick({ environment, now, profileDirectory }) {
+  const { hasFlightChange, hasMailWork } = await findWatchWork({ environment, now, profileDirectory })
+  const flightExitCode = hasFlightChange ? await sendModeToSession('flights', environment) : 0
+  const mailExitCode = hasMailWork ? await runSeparateWatch({ environment, now }) : 0
+  return Math.max(flightExitCode, mailExitCode)
+}
+
+function sendModeToSession(mode, environment) {
   const { runtimeDirectory } = resolveGlissaDirectories(environment)
   if (!runtimeDirectory) {
     logEvent('dispatch', 'failed', { mode, reason: 'no runtime directory' })
@@ -314,6 +412,20 @@ export async function runDispatch(commandArguments, { environment = process.env,
       if (!hasFinished) finish(3, 'failed', 'no answer')
     })
   })
+}
+
+export async function runDispatch(commandArguments, { environment = process.env, now = new Date(), profileDirectory = getProfileDirectory(environment), isMoneyDue = isMoneyMessageDue } = {}) {
+  const [mode] = commandArguments
+  if (!mode) return 2
+  if (mode === 'tasks' && !(await getDueTasks(getTaskFilePath(environment), now)).some((task) => pushedTaskKinds.has(task.kind))) return 0
+  if (mode === 'watch') return runWatchTick({ environment, now, profileDirectory })
+  if (mode === 'changelog' && !(await isModuleMessageDue({
+    mode, moduleName: 'changelog', environment,
+    isDue: () => isChangelogPostDue({ contentFilePath: getContentFilePath(environment), changelogFilePath: getChangelogFilePath(environment), now }),
+  }))) return 0
+  if (mode === 'money' && !(await isModuleMessageDue({ mode, moduleName: 'wallet', environment, isDue: () => isMoneyDue({ environment, now }) }))) return 0
+  if (mode === 'surface' && !(await isSurfaceMoment({ environment, now, profileDirectory }))) return 0
+  return sendModeToSession(mode, environment)
 }
 
 if (isMainModule(import.meta.url)) runCommandLine(runDispatch)
