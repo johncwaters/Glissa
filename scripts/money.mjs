@@ -10,6 +10,7 @@ import { addMonths, averageMonths, classifyRecords, formatMoney, getPeriod, getW
 import { addDays } from '../lib/calendar-date.mjs'
 import { getLocalDateAndMinutes } from '../lib/time-zone.mjs'
 import { resolveOperatorTimeZone } from './operator-time-zone.mjs'
+import { alignBudgetRecords, describeGroceries, reconcileGroceryReceipts } from './groceries.mjs'
 import { addOrderMails, createEmptyOrderMail, describeOrderMail, dropMailReadByOlderParser, readOrderMails } from './order-mail.mjs'
 import { getProfileDirectory } from './profile.mjs'
 import { describeSimilarPurchases, describeStaples } from './purchases.mjs'
@@ -130,21 +131,40 @@ function addSnapshot(ledger, today) {
   })
 }
 
-function measureCurrentBudgets(ledger, today) {
-  const classifiedRecords = classifyRecords(ledger)
-  return ledger.budgets.map((budget) => measureBudget(budget, classifiedRecords, getPeriod(budget.period, today), today))
+function prepareBudgetRecords(ledger, readOn, today, classifiedRecords = classifyRecords(ledger)) {
+  const reconciliation = reconcileGroceryReceipts(ledger, classifiedRecords, readOn)
+  return { reconciliation, ...alignBudgetRecords(ledger, classifiedRecords, today, reconciliation) }
+}
+
+function measureCurrentBudgets(ledger, today, classifiedRecords) {
+  const { alignedRecords } = prepareBudgetRecords(ledger, ledger.lastSyncedOn ?? today, today, classifiedRecords)
+  return ledger.budgets.map((budget) => measureBudget(budget, alignedRecords, getPeriod(budget.period, today), today))
+}
+
+function listCurrentBudgetKeys(ledger, today, classifiedRecords) {
+  return measureCurrentBudgets(ledger, today, classifiedRecords)
+    .filter((budget) => budget.level !== 'quiet')
+    .map((budget) => `budget ${budget.level}: ${budget.name} from ${budget.period.start}`)
 }
 
 function listCurrentItemKeys(ledger, today) {
-  const budgetKeys = measureCurrentBudgets(ledger, today)
-    .filter((budget) => budget.level !== 'quiet')
-    .map((budget) => `budget ${budget.level}: ${budget.name} from ${budget.period.start}`)
-  const unlinkedKeys = listUnlinkedNames(ledger).map((unlinkedName) => `unlinked: ${unlinkedName}`)
+  const classifiedRecords = classifyRecords(ledger)
+  const budgetKeys = listCurrentBudgetKeys(ledger, today, classifiedRecords)
+  const unlinkedKeys = listUnlinkedNames(ledger, classifiedRecords).map((unlinkedName) => `unlinked: ${unlinkedName}`)
   return [`weekly: ${getWeekStart(today)}`, `monthly: ${today.slice(0, 7)}`, ...budgetKeys, ...unlinkedKeys]
 }
 
-function listUnlinkedNames(ledger) {
-  const seenCategories = new Set(classifyRecords(ledger).map((record) => record.category.toLowerCase()))
+function refreshOpenBudgetAlerts(ledger, today, now) {
+  const raisedByKey = new Map(ledger.raised.map((item) => [item.key, item]))
+  const currentBudgetKeys = listCurrentBudgetKeys(ledger, today, classifyRecords(ledger))
+  const currentBudgetSet = new Set(currentBudgetKeys)
+  const updatedBudgets = currentBudgetKeys.map((key) => ({ raisedAt: now.toISOString(), ...raisedByKey.get(key), key, isCurrent: true, lastCurrentOn: today }))
+  const otherRaised = ledger.raised.filter((item) => !currentBudgetSet.has(item.key))
+  return [...otherRaised, ...updatedBudgets]
+}
+
+function listUnlinkedNames(ledger, classifiedRecords) {
+  const seenCategories = new Set(classifiedRecords.map((record) => record.category.toLowerCase()))
   const openAccountIds = new Set(ledger.accounts.filter((account) => !account.isArchived).map((account) => account.id))
   const namesOfUnseenCategories = ledger.budgets.flatMap((budget) =>
     budget.categories.filter((category) => !seenCategories.has(category.toLowerCase())).map((category) => `budget ${budget.name} category ${category}`)
@@ -196,13 +216,16 @@ async function syncHistory({ environment, callWalletTool, today }) {
 
 async function syncOrderMail({ environment, now }) {
   const timeZone = resolveOperatorTimeZone({ profileDirectory: getProfileDirectory(environment), now })
-  const orderMailRead = await readOrderMails({ environment, ledger: await readMoneyLedger(environment), today: getToday(environment, now), timeZone })
-  return updateMoneyLedger(environment, (ledger) => {
-    const previousOrderCount = ledger.orderMails.length
-    const updatedLedger = addOrderMails(ledger, orderMailRead)
-    if (updatedLedger.orderMails.length === previousOrderCount || !updatedLedger.lastSyncedOn) return updatedLedger
-    return { ...updatedLedger, raised: raiseItems(updatedLedger, updatedLedger.lastSyncedOn, now) }
+  const today = getToday(environment, now)
+  const orderMailRead = await readOrderMails({ environment, ledger: await readMoneyLedger(environment), today, timeZone })
+  let hasNewOrderMail = false
+  const ledger = await updateMoneyLedger(environment, (savedLedger) => {
+    const previousOrderCount = savedLedger.orderMails.length
+    const updatedLedger = addOrderMails(savedLedger, orderMailRead)
+    hasNewOrderMail = updatedLedger.orderMails.length > previousOrderCount
+    return updatedLedger
   })
+  return { ledger, hasNewOrderMail }
 }
 
 function recordSyncFailure(environment, now, error) {
@@ -227,16 +250,22 @@ export async function isMoneyMessageDue({ environment = process.env, now = new D
   const timeZone = resolveOperatorTimeZone({ profileDirectory: getProfileDirectory(environment), now })
   const { calendarDate: today, minutesAfterMidnight } = getLocalDateAndMinutes(now, timeZone)
   if (minutesAfterMidnight < checkWindow.startMinutes || minutesAfterMidnight >= checkWindow.endMinutes) return false
-  let ledger = await readMoneyLedger(environment)
+  let { ledger, hasNewOrderMail } = await syncOrderMail({ environment, now })
   if (ledger.lastSyncedOn !== today) {
     try {
       ledger = await syncMoney({ environment, now, openWallet })
+      hasNewOrderMail = false
     } catch (error) {
       logEvent('money', 'sync_failed', { reason: error?.name === 'TimeoutError' ? 'timeout' : String(error?.message ?? 'unknown') })
       ledger = await recordSyncFailure(environment, now, error)
     }
   }
-  ledger = await syncOrderMail({ environment, now })
+  if (hasNewOrderMail && ledger.lastSyncedOn) {
+    ledger = await updateMoneyLedger(environment, (savedLedger) => ({
+      ...savedLedger,
+      raised: savedLedger.lastSyncedOn === today ? raiseItems(savedLedger, today, now) : refreshOpenBudgetAlerts(savedLedger, today, now),
+    }))
+  }
   return (await listPendingItems(ledger, environment)).length > 0
 }
 
@@ -244,15 +273,25 @@ function describeCashFlow(label, summary) {
   return `${label}: income ${formatMoney(summary.income)}, spending ${formatMoney(summary.spending)} with ${formatMoney(summary.cash)} of it cash withdrawn, fixed bills ${formatMoney(summary.fixedBills)}, debt payments ${formatMoney(summary.debtPayments)}, net ${formatMoney(summary.net)}; not counted, unclassified transfers out ${formatMoney(summary.unclassifiedOut)}, in ${formatMoney(summary.unclassifiedIn)}`
 }
 
-function describeBudgets(ledger, today, classifiedRecords) {
+function formatPendingBudgetNote(budget, period, pendingRecords) {
+  const matchedPending = pendingRecords.filter((row) =>
+    row.day >= period.start && row.day <= period.end && budget.categories.some((category) => category.toLowerCase() === row.category.toLowerCase())
+  )
+  if (matchedPending.length === 0) return ''
+  const pendingTotal = Math.round(matchedPending.reduce((sum, row) => sum - row.amount, 0) * 100) / 100
+  return ` (includes ${formatMoney(pendingTotal)} in ${matchedPending.length} ${matchedPending.length === 1 ? 'receipt' : 'receipts'} not in Wallet yet)`
+}
+
+function describeBudgets(ledger, today, alignedRecords, pendingRecords) {
   if (ledger.budgets.length === 0) return ['No budget is set.']
   if (!ledger.lastSyncedOn) return ['Not measured, because Wallet records are not read yet.']
   return ledger.budgets.flatMap((budget) => {
     const currentPeriod = getPeriod(budget.period, today)
     const previousPeriod = getPeriod(budget.period, addDays(currentPeriod.start, -1))
     return [currentPeriod, previousPeriod].map((period) => {
-      const measured = measureBudget(budget, classifiedRecords, period, today)
-      return `${budget.name} ${period.start} to ${period.end}: spent ${formatMoney(measured.spent)} of ${formatMoney(measured.limit)}, left ${formatMoney(measured.left)}${period === currentPeriod ? `, ${measured.daysLeft} days after ${today}, ${measured.level}` : ''}`
+      const measured = measureBudget(budget, alignedRecords, period, today)
+      const pendingNote = formatPendingBudgetNote(budget, period, pendingRecords)
+      return `${budget.name} ${period.start} to ${period.end}: spent ${formatMoney(measured.spent)} of ${formatMoney(measured.limit)}, left ${formatMoney(measured.left)}${period === currentPeriod ? `, ${measured.daysLeft} days after ${today}, ${measured.level}` : ''}${pendingNote}`
     })
   })
 }
@@ -340,14 +379,17 @@ async function createReport(ledger, environment, today) {
   const pendingItems = await listPendingItems(ledger, environment)
   const readOn = ledger.lastSyncedOn ?? today
   const classifiedRecords = classifyRecords(ledger)
+  const { reconciliation, alignedRecords, pendingRecords } = prepareBudgetRecords(ledger, readOn, today, classifiedRecords)
+  const groceryLines = describeGroceries(ledger, alignedRecords, pendingRecords, readOn, reconciliation)
   const sections = [
     ['Due now', pendingItems.map((item) => item.key)],
-    [`Budgets as of ${readOn}`, describeBudgets(ledger, readOn, classifiedRecords)],
+    [`Budgets as of ${readOn}`, describeBudgets(ledger, readOn, alignedRecords, pendingRecords)],
     ['Cash flow per full month', listCashFlow(ledger, readOn, classifiedRecords)],
     ['Transfers to place, last month and this month', listTransfersToPlace(ledger, readOn, classifiedRecords)],
     ['Debts', ledger.debts.map((debt) => describeDebt(debt, ledger, today))],
     ['Payoff', describePayoff(ledger, today, { extra: 0, order: 'rate' })],
     ['Repeating charges', listRepeatingCharges(ledger, readOn)],
+    ...(groceryLines.length > 0 ? [['Groceries', groceryLines]] : []),
     ['Staples', [...describeStaples(ledger, today, classifiedRecords), ...describeOrderMail(ledger)]],
     ['Accounts', describeAccounts(ledger)],
     ['Rules', describeRules(ledger)],
@@ -364,8 +406,8 @@ function parsePlanOptions(planArguments) {
 
 const runByCommandName = {
   async sync({ environment, now, openWallet }) {
-    const ledger = await syncMoney({ environment, now, openWallet })
     await syncOrderMail({ environment, now })
+    const ledger = await syncMoney({ environment, now, openWallet })
     return `Read ${ledger.accounts.length} accounts from Wallet.`
   },
   async report({ environment, today }) {

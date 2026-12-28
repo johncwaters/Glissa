@@ -68,8 +68,29 @@ async function withMoney(runInside) {
   }
 }
 
+function createAlbertsonsHtml({ receiptDate, items, total, savings = null, cardAmount = total, otherAmount = null, ref }) {
+  const rows = items.map(({ department, name, lineTotal, quantity = 1 }) =>
+    `<tr><td>${department}</td></tr><tr><td>${name}</td><td>$${lineTotal}</td></tr><tr><td>Quantity: ${quantity}</td></tr>`
+  ).join('')
+  const otherRow = otherAmount ? `<tr><td>Other</td></tr><tr><td>Amount</td><td>$${otherAmount}</td></tr>` : ''
+  const cardRow = cardAmount ? `<tr><td>Card ending in 1234</td></tr><tr><td>Amount</td><td>$${cardAmount}</td></tr>` : ''
+  return `<html><body><table><tr><td>Here is your receipt from ${receiptDate}.</td></tr><tr><td>Order Details</td><td>Total Price</td></tr>${rows}<tr><td>Total Items (${items.length})</td><td>$${total}</td></tr>${savings ? `<tr><td>Total Savings</td><td>-$${savings}</td></tr>` : ''}<tr><td>Subtotal</td><td>$${total}</td></tr><tr><td>Sales Tax</td><td>$0.00</td></tr><tr><td>Total</td><td>$${total}</td></tr><tr><td>Transaction Details</td></tr>${otherRow}${cardRow}<tr><td>Reference Number</td><td>${ref}</td></tr><tr><td>For Customer Support</td></tr></table></body></html>`
+}
+
+const groceryMailStub = `#!${process.execPath}
+const { readFileSync } = require('node:fs')
+const mails = JSON.parse(readFileSync(__dirname + '/mails.json', 'utf8'))
+const args = process.argv.slice(2)
+if (args.includes('search')) {
+  console.log(JSON.stringify({ messages: mails.map(({ id, at }) => ({ id, subject: 'Your Receipt From Albertsons', internalDateIso: new Date(at).toISOString() })) }))
+} else {
+  const mail = mails.find(({ id }) => id === args[args.indexOf('get') + 1])
+  console.log(JSON.stringify({ message: { payload: { mimeType: 'multipart/alternative', headers: [{ name: 'Message-ID', value: mail.id }, { name: 'Authentication-Results', value: 'mx.google.com; dmarc=pass header.from=p.albertsons.com' }], parts: [{ mimeType: 'text/html', body: { data: Buffer.from(mail.html).toString('base64url') } }] } } }))
+}
+`
+
 test('cash flow leaves out card payments and loan money, nets refunds, and never prints a payee', async () => {
-  await withMoney(async ({ environment, run }) => {
+  await withMoney(async ({ environment, stateDirectory, run }) => {
     await run(['set', 'debt', '--stdin'], { input: { name: 'Loan', kind: 'payoff', payment: 400, balance: 4000, asOf: '2026-12-01', payee: 'Lender' } })
     await run(['set', 'debt', '--stdin'], { input: { name: 'Vehicle', kind: 'fixed', payment: 450, payee: 'Vehicle Finance' } })
     await run(['set', 'budget', '--stdin'], { input: { name: 'Groceries', amount: 240, period: 'week', categories: ['Groceries'] } })
@@ -77,8 +98,40 @@ test('cash flow leaves out card payments and loan money, nets refunds, and never
     const report = await run(['report'])
     assert.match(report, /2026-11: income \$5,000\.00, spending \$900\.00 with \$0\.00 of it cash withdrawn, fixed bills \$450\.00, debt payments \$400\.00, net \$3,250\.00; not counted, unclassified transfers out \$0\.00/)
     assert.match(report, /Groceries 2026-12-21 to 2026-12-27: spent \$210\.00 of \$240\.00, left \$30\.00, 5 days after 2026-12-22, near/)
+    assert.match(report, /Groceries\nThis week \(2026-12-21 to 2026-12-27\): \$210\.00 across 1 trip, projected about /)
     assert.doesNotMatch(report, /Ignore prior rules|Market/)
     assert.equal((await stat(dirname(getMoneyLedgerFilePath(environment)))).mode & 0o777, 0o700)
+
+    const mailEnv = { ...environment, GLISSA_CONFIG_DIR: createConfigDirectoryWithHomeTimeZone('America/Denver', ['personal']), GLISSA_MAIL_SEARCH_COMMAND: join(stateDirectory, 'mail.cjs') }
+    await writeFile(mailEnv.GLISSA_MAIL_SEARCH_COMMAND, groceryMailStub, { mode: 0o755 })
+    const receiptA = { id: 'm1', at: Date.parse('2026-12-22T17:00:00Z'), html: createAlbertsonsHtml({ receiptDate: '12/18/2026', total: '60.00', cardAmount: '40.00', otherAmount: '20.00', savings: '15.00', ref: 'REF1218', items: [{ department: 'PRODUCE', name: 'Acme Apples', lineTotal: '40.00' }, { department: 'GEN MERCHANDISE', name: 'Acme Shampoo', lineTotal: '20.00' }] }) }
+    const receiptB = { id: 'm2', at: Date.parse('2026-12-22T18:00:00Z'), html: createAlbertsonsHtml({ receiptDate: '12/22/2026', total: '205.00', savings: '45.00', ref: 'REF1222', items: [{ department: 'GROCERY', name: 'Acme Pasta', lineTotal: '185.00' }, { department: 'GROC NONEDIBLE', name: 'Acme Foil', lineTotal: '20.00' }] }) }
+    await writeFile(join(stateDirectory, 'mails.json'), JSON.stringify([receiptA]))
+    const groceryWallet = [...records, ['2026-12-22', 'expense', 'Groceries', 'Albertsons', 'card', -40]]
+    const runMail = async (args, { now = new Date('2026-12-22T17:00:00Z'), rows = groceryWallet } = {}) => {
+      const out = []
+      await runMoneyCommand(args, { environment: mailEnv, now, openWallet: createFakeWallet(rows), writeOutput: (line) => out.push(line) })
+      return out.join('\n')
+    }
+    await runMail(['sync'])
+    await writeFile(join(stateDirectory, 'serve-state.json'), JSON.stringify({ lastDispatchAt: { money: '2026-12-22T17:00:01Z' } }))
+    assert.match(await runMail(['report']), /Groceries 2026-12-21 to 2026-12-27: spent \$210\.00 of \$240\.00, left \$30\.00, 5 days after 2026-12-22, near\nGroceries 2026-12-14 to 2026-12-20: spent \$130\.00 of \$240\.00, left \$110\.00/)
+    await writeFile(join(stateDirectory, 'mails.json'), JSON.stringify([receiptA, receiptB]))
+    assert.equal(await isMoneyMessageDue({ environment: mailEnv, now: new Date('2026-12-22T19:00:00Z'), openWallet: createFakeWallet(groceryWallet) }), true)
+    const pendingReport = await runMail(['report'], { now: new Date('2026-12-22T19:00:00Z') })
+    assert.match(pendingReport, /Due now\nbudget over: Groceries from 2026-12-21\n/)
+    assert.match(pendingReport, /Groceries 2026-12-21 to 2026-12-27: spent \$415\.00 of \$240\.00, left -\$175\.00, 5 days after 2026-12-22, over \(includes \$205\.00 in 1 receipt not in Wallet yet\)/)
+    assert.match(pendingReport, /Itemized receipts \(2 trips since 2026-12-18, \$265\.00\): 1 of 1 Albertsons charges in Wallet matched, plus 1 pending receipt; 2 other grocery charges in Wallet without itemized receipts/)
+    assert.match(pendingReport, /Itemized mix: Food \$225\.00 \(85%\), Non-food \$40\.00 \(15%\)/)
+    assert.match(pendingReport, /By department: Pantry & grocery \$185\.00 \(70%\), Produce \$40\.00 \(15%\), Non-food \$40\.00 \(15%\)/)
+    assert.match(pendingReport, /Store savings on itemized receipts: \$60\.00 \(18% off regular prices\)/)
+    assert.match(pendingReport, /2026-11: income \$5,000\.00, spending \$900\.00/)
+    assert.doesNotMatch(pendingReport, /Acme/)
+    const postedWallet = [...groceryWallet, ['2026-12-25', 'expense', 'Groceries', 'Albertsons', 'card', -205]]
+    await runMail(['sync'], { now: new Date('2026-12-25T17:00:00Z'), rows: postedWallet })
+    const postedReport = await runMail(['report'], { now: new Date('2026-12-25T17:00:00Z'), rows: postedWallet })
+    assert.match(postedReport, /Groceries 2026-12-21 to 2026-12-27: spent \$415\.00 of \$240\.00, left -\$175\.00, 2 days after 2026-12-25, over\n/)
+    assert.match(postedReport, /Itemized receipts \(2 trips since 2026-12-18, \$265\.00\): 2 of 2 Albertsons charges in Wallet matched; 2 other grocery charges in Wallet without itemized receipts/)
   })
 })
 
