@@ -9,7 +9,7 @@ const gmailReadOnlyTools = new Set(['get_draft', 'list_drafts', 'get_message', '
 const profileScriptPattern = /\bprofile\.mjs\b/;
 const profileExpirePattern = /\bexpire\b/;
 const profileForbiddenFlagPattern = /(?:^|\s)--(?:dir|today)(?:=|\s|$)/;
-const profileForbiddenEnvPattern = /\b(?:glissa_profile_dir|glissa_data_dir|glissa_runtime_session|glissa_dream_session)\s*=/;
+const profileForbiddenEnvPattern = /\b(?:glissa_profile_dir|glissa_data_dir|glissa_runtime_session|glissa_dream_session|glissa_chat_log_dir)\s*=/;
 const dreamForbiddenScriptPattern = /\b(?:content|xpost|money|dispatch)\.mjs\b/;
 const dreamChatPathPattern = /(?:^|[\s/'"=])context\/chat(?:\/|$|[\s'"`;|&)])/;
 
@@ -78,6 +78,9 @@ export function denyDreamFileWrite(toolName, absoluteFilePath, dataDirectory, me
 function decideDreamBashRestrictions(toolName, unquotedCommand, context) {
   const fenceReason = readDreamFenceReason(context);
   if (fenceReason === null) return { allow: true };
+  if (profileForbiddenEnvPattern.test(unquotedCommand)) {
+    return denyWithReason(`Write policy denies ${toolName}: ${fenceReason} may not override GLISSA_* session or directory variables.`);
+  }
   if (dreamForbiddenScriptPattern.test(unquotedCommand)) {
     return denyWithReason(`Write policy denies ${toolName}: ${fenceReason} may not run content.mjs, xpost.mjs, money.mjs, or dispatch.mjs.`);
   }

@@ -12,7 +12,7 @@ const recallHeader = 'Recent Telegram chat recorded before this session started.
 const millisecondsPerHour = 60 * 60 * 1000
 const millisecondsPerDay = 24 * millisecondsPerHour
 const chatLogRetentionDays = 30
-const dreamDefaultMaxJsonBytes = 16_000
+export const dreamDefaultMaxJsonBytes = 16_000
 const validChatDirections = new Set(['in', 'out'])
 const maxRecallBodyBytes = 600
 const truncatedBodyMarker = ' [truncated]'
@@ -150,6 +150,63 @@ export function readChatRecords({ since, limit = Number.POSITIVE_INFINITY } = {}
   if (limit === Number.POSITIVE_INFINITY) return chatRecords
   if (limit === 0) return []
   return chatRecords.slice(-limit)
+}
+
+function projectBoundedInboundRecord(record) {
+  const projected = {
+    direction: 'in',
+    ts: record.ts.slice(0, 64),
+    text: typeof record.text === 'string' ? truncateRecallBody(record.text) : '',
+  }
+  if (record.chat_id !== undefined) projected.chat_id = String(record.chat_id).slice(0, 64)
+  if (record.message_id !== undefined) projected.message_id = String(record.message_id).slice(0, 64)
+  if (record.user !== undefined) projected.user = String(record.user).slice(0, 80)
+  return projected
+}
+
+function parseBoundedInboundLine(line, sinceTime) {
+  if (!line) return null
+  let record
+  try {
+    record = JSON.parse(line)
+  } catch {
+    return null
+  }
+  if (!record || typeof record !== 'object' || Array.isArray(record)) return null
+  if (record.direction !== 'in' || typeof record.ts !== 'string') return null
+  const recordTime = new Date(record.ts).getTime()
+  if (Number.isNaN(recordTime) || recordTime < sinceTime) return null
+  return projectBoundedInboundRecord(record)
+}
+
+function collectBoundedInboundFromFile(filePath, { sinceTime, maxBytes, state }) {
+  const fileLines = fs.readFileSync(filePath, 'utf8').split('\n')
+  for (let lineIndex = fileLines.length - 1; lineIndex >= 0; lineIndex -= 1) {
+    const boundedRecord = parseBoundedInboundLine(fileLines[lineIndex], sinceTime)
+    if (boundedRecord === null) continue
+    const recordBytes = Buffer.byteLength(JSON.stringify(boundedRecord))
+    if (recordBytes + 2 > maxBytes) continue
+    const itemBytes = recordBytes + (state.keptRecords.length > 0 ? 1 : 0)
+    if (state.totalBytes + itemBytes > maxBytes) return true
+    state.keptRecords.push(boundedRecord)
+    state.totalBytes += itemBytes
+  }
+  return false
+}
+
+export function readBoundedInboundChatRecords({ since, maxBytes = dreamDefaultMaxJsonBytes } = {}) {
+  const sinceTime = since === undefined ? Number.NEGATIVE_INFINITY : new Date(since).getTime()
+  if (Number.isNaN(sinceTime)) throw new Error('Chat record since time is invalid')
+  if (maxBytes !== Number.POSITIVE_INFINITY && (!Number.isInteger(maxBytes) || maxBytes < 2)) throw new Error('Invalid maxBytes value')
+  const chatLogDirectory = getChatLogDirectory()
+  const sinceCalendarDate = Number.isFinite(sinceTime) ? new Date(sinceTime).toISOString().slice(0, 10) : null
+  const fileNames = getChatLogFileNames(chatLogDirectory)
+    .filter((fileName) => sinceCalendarDate === null || fileName.slice(0, 10) >= sinceCalendarDate)
+  const state = { keptRecords: [], totalBytes: 2 }
+  for (let fileIndex = fileNames.length - 1; fileIndex >= 0; fileIndex -= 1) {
+    if (collectBoundedInboundFromFile(path.join(chatLogDirectory, fileNames[fileIndex]), { sinceTime, maxBytes, state })) break
+  }
+  return state.keptRecords.reverse().sort((firstRecord, secondRecord) => new Date(firstRecord.ts) - new Date(secondRecord.ts))
 }
 
 function truncateRecallBody(bodyText) {
@@ -319,12 +376,22 @@ function serializeBoundedJsonRecords(records, maxBytes) {
   return `[${keptRecords.join(',')}]`
 }
 
-function writeRecentRecords(argumentsList, { profileDirectory = getProfileDirectory(), environment = process.env } = {}) {
-  const { since, limit, direction, maxBytes, shouldPrintJson } = parseRecentArguments(argumentsList)
+function resolveRecentSessionLimits({ direction, maxBytes }, environment) {
   const isDreamSession = environment.GLISSA_DREAM_SESSION === '1'
   if (isDreamSession && direction === 'out') throw new Error('chat-log.mjs recent --direction out is disabled during dream runs')
-  const effectiveDirection = isDreamSession ? 'in' : direction
-  const effectiveMaxBytes = isDreamSession ? Math.min(maxBytes, dreamDefaultMaxJsonBytes) : maxBytes
+  return {
+    effectiveDirection: isDreamSession ? 'in' : direction,
+    effectiveMaxBytes: isDreamSession ? Math.min(maxBytes, dreamDefaultMaxJsonBytes) : maxBytes,
+  }
+}
+
+function writeRecentRecords(argumentsList, { profileDirectory = getProfileDirectory(), environment = process.env } = {}) {
+  const { since, limit, direction, maxBytes, shouldPrintJson } = parseRecentArguments(argumentsList)
+  const { effectiveDirection, effectiveMaxBytes } = resolveRecentSessionLimits({ direction, maxBytes }, environment)
+  if (shouldPrintJson && effectiveDirection === 'in' && limit === Number.POSITIVE_INFINITY && Number.isFinite(effectiveMaxBytes)) {
+    process.stdout.write(`${JSON.stringify(readBoundedInboundChatRecords({ since, maxBytes: effectiveMaxBytes }))}\n`)
+    return
+  }
   let recentChatRecords = readChatRecords({ since })
   if (effectiveDirection !== null) recentChatRecords = recentChatRecords.filter((record) => record.direction === effectiveDirection)
   if (limit !== Number.POSITIVE_INFINITY) recentChatRecords = limit === 0 ? [] : recentChatRecords.slice(-limit)

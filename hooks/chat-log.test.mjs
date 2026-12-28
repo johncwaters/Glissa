@@ -15,10 +15,10 @@ function createChatLogDirectory() {
   return path.join(createTemporaryDirectoryRemovedAfterTest('glissa-chat-log-hook-'), 'chat')
 }
 
-function runChatLogHook(payloadText, chatLogDirectory) {
+function runChatLogHook(payloadText, chatLogDirectory, extraEnvironment = {}) {
   return captureTestCommand(process.execPath, [chatLogHookPath], {
     cwd: '/',
-    env: { ...process.env, GLISSA_CHAT_LOG_DIR: chatLogDirectory, GLISSA_PROFILE_DIR: profileDirectory },
+    env: { ...process.env, GLISSA_CHAT_LOG_DIR: chatLogDirectory, GLISSA_PROFILE_DIR: profileDirectory, ...extraEnvironment },
   }, payloadText)
 }
 
@@ -133,4 +133,27 @@ test('session start recalls only the last 24 hours and labels it as already answ
   assert.match(hookOutput.hookSpecificOutput.additionalContext, new RegExp(`^${recallHeader.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
   assert.match(hookOutput.hookSpecificOutput.additionalContext, /inside window/)
   assert.doesNotMatch(hookOutput.hookSpecificOutput.additionalContext, /too old/)
+})
+
+test('session start under GLISSA_DREAM_SESSION=1 emits 14-day inbound-only bounded chat and omits outbound money replies', async () => {
+  const chatLogDirectory = createChatLogDirectory()
+  const now = Date.now()
+  const dayMs = 24 * 60 * 60 * 1000
+  withTestEnvironment({ GLISSA_CHAT_LOG_DIR: chatLogDirectory }, () => appendChatRecords([
+    { direction: 'in', ts: new Date(now - 15 * dayMs).toISOString(), chat_id: '1', message_id: '1', user: 'OperatorTest', text: 'fifteen days ago' },
+    { direction: 'in', ts: new Date(now - 10 * dayMs).toISOString(), chat_id: '1', message_id: '2', user: 'OperatorTest', text: 'ten days ago inbound' },
+    { direction: 'out', kind: 'reply', ts: new Date(now - 2 * 60 * 60 * 1000).toISOString(), chat_id: '1', text: 'Checking balance is $42,198.50' },
+    { direction: 'in', ts: new Date(now - 60 * 60 * 1000).toISOString(), chat_id: '1', message_id: '3', user: 'OperatorTest', text: 'recent inbound' },
+  ]))
+  const dreamResult = await runChatLogHook(JSON.stringify({ hook_event_name: 'SessionStart' }), chatLogDirectory, { GLISSA_DREAM_SESSION: '1' })
+  assert.equal(dreamResult.exitCode, 0)
+  const dreamOutput = JSON.parse(dreamResult.stdout)
+  const contextText = dreamOutput.hookSpecificOutput.additionalContext
+  const [headerLine, jsonLine] = contextText.split('\n')
+  assert.match(headerLine, /outbound replies omitted/)
+  const records = JSON.parse(jsonLine)
+  assert.deepEqual(records.map((record) => record.text), ['ten days ago inbound', 'recent inbound'])
+  assert.ok(records.every((record) => record.direction === 'in'))
+  assert.doesNotMatch(contextText, /42,198\.50/)
+  assert.doesNotMatch(contextText, /fifteen days ago/)
 })

@@ -321,4 +321,24 @@ test('recent supports --direction and --max-bytes and enforces inbound-only boun
   const dreamPrune = await captureTestCommand(process.execPath, [chatLogScriptPath, 'prune', '--keep-days', '0'], { env: dreamEnvironment })
   assert.equal(dreamPrune.exitCode, 2)
   assert.ok(fs.readdirSync(chatLogDirectory).length > 0)
+
+  const oldDayFilePath = path.join(chatLogDirectory, '2026-09-14.jsonl')
+  const newestDayFilePath = path.join(chatLogDirectory, '2026-09-16.jsonl')
+  fs.rmSync(chatLogDirectory, { recursive: true, force: true })
+  fs.mkdirSync(chatLogDirectory, { recursive: true })
+  fs.writeFileSync(oldDayFilePath, 'unreadable older day\n')
+  fs.chmodSync(oldDayFilePath, 0o000)
+  fs.writeFileSync(
+    newestDayFilePath,
+    `${JSON.stringify(inboundRecord('2026-09-16T11:00:00.000Z', 'w'.repeat(400), '8'))}\nnull\n${JSON.stringify({ direction: 'in', ts: null, text: 'bad ts' })}\n${JSON.stringify({ ...inboundRecord('2026-09-16T12:00:00.000Z', 'z'.repeat(900), '9'), user: 'u'.repeat(4000) })}\n`,
+  )
+  try {
+    const boundedResult = await captureTestCommand(process.execPath, [chatLogScriptPath, 'recent', '--since', '2026-09-10T00:00:00.000Z', '--direction', 'in', '--max-bytes', '850', '--json'], { env: baseEnvironment })
+    assert.equal(boundedResult.exitCode, 0)
+    const parsedBounded = JSON.parse(boundedResult.stdout)
+    assert.equal(parsedBounded.length, 1)
+    assert.equal(parsedBounded[0].user.length, 80)
+  } finally {
+    fs.chmodSync(oldDayFilePath, 0o600)
+  }
 })
