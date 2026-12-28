@@ -1,10 +1,11 @@
-import { mkdir, readdir, readFile, rename, stat } from 'node:fs/promises'
+import { mkdir, readdir, readFile } from 'node:fs/promises'
 import { basename, resolve } from 'node:path'
 import { formatMachineCalendarDate, isCalendarDate } from '../lib/calendar-date.mjs'
-import { addUsageExitCode, isMainModule, nothingToDoExitCode, parseFlags, runCommandLine } from './command-line.mjs'
+import { addUsageExitCode, isMainModule, nothingToDoExitCode, parseFlags, readProcessStandardInput, runCommandLine } from './command-line.mjs'
 import { readFrontmatter } from './frontmatter.mjs'
 import { resolveDataPath } from '../lib/glissa-paths.mjs'
-import { removeInterruptedWrites, writePrivateFileAtomically } from '../lib/json-file.mjs'
+import { removeInterruptedWrites } from '../lib/json-file.mjs'
+import { archiveMemoryBatch, archiveProfileLinesInText, moveContextFileToArchive, ProfileArchiveInputError, withMemoryArchiveLock, writeArchivedProfileDomain } from './profile-archive.mjs'
 
 const notAskedWithinDays = 14
 const expireFailureExitCode = 1
@@ -15,7 +16,6 @@ const forwardedValuePattern = /^(.*\S) \(forwarded (\d{4}-\d{2}-\d{2})(?:, until
 const askedValuePattern = /^\? \(asked (\d{4}-\d{2}-\d{2})\)$/
 const notApplicableValuePattern = /^n\/a \(stated (\d{4}-\d{2}-\d{2})\)$/
 export const trailingProvenanceStampPattern = /\((stated|forwarded) \d{4}-\d{2}-\d{2}(?:, until \d{4}-\d{2}-\d{2})?\)\.?$/
-const frontmatterBlockPattern = /^---\r?\n(?:[\s\S]*?\r?\n)?---(?:\r?\n|$)/
 const contextDigestByteLimit = 1500
 export const contextByteCap = 12288
 export const contextLowWaterByteMark = Math.floor(contextByteCap * 0.75)
@@ -155,61 +155,12 @@ function daysBetween(firstDateText, secondDateText) {
   return (Date.parse(`${secondDateText}T00:00:00Z`) - Date.parse(`${firstDateText}T00:00:00Z`)) / 86_400_000
 }
 
-function replaceUpdatedDate(fileText, frontmatter, updatedDate) {
-  const frontmatterText = fileText.slice(0, fileText.length - frontmatter.bodyText.length)
-  return `${frontmatterText.replace(/^updated:.*$/m, `updated: ${updatedDate}`)}${frontmatter.bodyText}`
-}
-
-function isSectionHeading(bodyLine) {
-  return /^## .+/.test(bodyLine ?? '')
-}
-
 export function expireProfileText(fileText, today) {
-  const frontmatter = readFrontmatter(fileText)
-  const lineEnding = fileText.includes('\r\n') ? '\r\n' : '\n'
-  const bodyLines = frontmatter.bodyText.split(/\r?\n/)
-  const archivedLines = []
-  const headingIndexesThatLostFields = new Set()
-  let governingHeadingIndex = -1
-  const retainedLines = bodyLines.map((bodyLine, bodyLineIndex) => {
-    if (isSectionHeading(bodyLine)) governingHeadingIndex = bodyLineIndex
-    const fieldMatch = profileFieldPattern.exec(bodyLine)
-    if (!fieldMatch) return bodyLine
-    const profileValue = parseProfileValue(fieldMatch[2])
-    if (!profileValue?.untilDate || profileValue.untilDate >= today) return bodyLine
-    archivedLines.push(bodyLine)
-    if (governingHeadingIndex !== -1) headingIndexesThatLostFields.add(governingHeadingIndex)
-    return null
+  const { text, archivedLines } = archiveProfileLinesInText(fileText, today, {
+    parseProfileValue,
+    shouldArchiveField: ({ profileValue }) => Boolean(profileValue?.untilDate && profileValue.untilDate < today),
   })
-  headingIndexesThatLostFields.forEach((headingIndex) => {
-    const nextHeadingIndex = retainedLines.findIndex((candidateLine, candidateIndex) => candidateIndex > headingIndex && isSectionHeading(candidateLine))
-    const sectionEndIndex = nextHeadingIndex === -1 ? retainedLines.length : nextHeadingIndex
-    const hasRetainedField = retainedLines.slice(headingIndex + 1, sectionEndIndex).some((candidateLine) => profileFieldPattern.test(candidateLine ?? ''))
-    if (hasRetainedField) return
-    for (let sectionLineIndex = headingIndex; sectionLineIndex < sectionEndIndex; sectionLineIndex += 1) {
-      retainedLines[sectionLineIndex] = null
-    }
-  })
-  if (archivedLines.length === 0) return { text: fileText, archivedLines }
-  const updatedFileText = replaceUpdatedDate(fileText, frontmatter, today)
-  const updatedFrontmatter = readFrontmatter(updatedFileText)
-  const retainedBodyText = retainedLines.filter((bodyLine) => bodyLine !== null).join(lineEnding)
-  return { text: `${updatedFileText.slice(0, updatedFileText.length - updatedFrontmatter.bodyText.length)}${retainedBodyText}`, archivedLines }
-}
-
-function createArchiveText(domain, today, archivedLines) {
-  return `---\nname: ${domain}\ndescription: Expired facts moved out of the ${domain} profile.\nupdated: ${today}\n---\n\n## archived ${today}\n${archivedLines.join('\n')}\n\n`
-}
-
-function restampArchiveUpdatedDate(archiveText, today) {
-  if (!frontmatterBlockPattern.test(archiveText)) return archiveText
-  return replaceUpdatedDate(archiveText, readFrontmatter(archiveText), today)
-}
-
-function appendArchivedLines(archiveText, today, archivedLines) {
-  const archiveWithUpdatedDate = restampArchiveUpdatedDate(archiveText, today)
-  const archiveSeparator = archiveWithUpdatedDate.endsWith('\n') ? '\n' : '\n\n'
-  return `${archiveWithUpdatedDate}${archiveSeparator}## archived ${today}\n${archivedLines.join('\n')}\n\n`
+  return { text, archivedLines }
 }
 
 async function listMarkdownFileNames(directoryPath) {
@@ -229,52 +180,20 @@ async function listContextFileNames(contextDirectory) {
   }
 }
 
-async function readExistingArchiveText(archiveFilePath) {
-  try {
-    return await readFile(archiveFilePath, 'utf8')
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error
-    return null
-  }
-}
-
 async function expireProfileFile({ profileDirectory, archiveDirectory, profileFileName, today }) {
   const profileFilePath = resolve(profileDirectory, profileFileName)
   const profileText = await readFile(profileFilePath, 'utf8')
   const expiredProfile = expireProfileText(profileText, today)
   if (expiredProfile.archivedLines.length === 0) return 0
-  const domain = basename(profileFileName, '.md')
-  const archiveFilePath = resolve(archiveDirectory, profileFileName)
-  const archiveText = await readExistingArchiveText(archiveFilePath)
-  await mkdir(archiveDirectory, { recursive: true })
-  await writePrivateFileAtomically(archiveFilePath, archiveText ? appendArchivedLines(archiveText, today, expiredProfile.archivedLines) : createArchiveText(domain, today, expiredProfile.archivedLines))
-  await writePrivateFileAtomically(profileFilePath, expiredProfile.text)
+  await writeArchivedProfileDomain({
+    profileDirectory,
+    archiveDirectory,
+    profileFileName,
+    retainedText: expiredProfile.text,
+    archivedLines: expiredProfile.archivedLines,
+    today,
+  })
   return expiredProfile.archivedLines.length
-}
-
-async function isExistingPath(filePath) {
-  try {
-    await stat(filePath)
-    return true
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error
-    return false
-  }
-}
-
-async function resolveFreeArchiveFileName(archiveContextDirectory, contextFileName) {
-  if (!(await isExistingPath(resolve(archiveContextDirectory, contextFileName)))) return contextFileName
-  const fileStem = basename(contextFileName, '.md')
-  let duplicateIndex = 2
-  while (await isExistingPath(resolve(archiveContextDirectory, `${fileStem}-${duplicateIndex}.md`))) duplicateIndex += 1
-  return `${fileStem}-${duplicateIndex}.md`
-}
-
-async function moveContextFileToArchive({ contextDirectory, archiveContextDirectory, contextFileName }) {
-  await mkdir(archiveContextDirectory, { recursive: true })
-  const archiveFileName = await resolveFreeArchiveFileName(archiveContextDirectory, contextFileName)
-  await rename(resolve(contextDirectory, contextFileName), resolve(archiveContextDirectory, archiveFileName))
-  return archiveFileName
 }
 
 function compareByReceivedThenFileName(firstFile, secondFile) {
@@ -323,22 +242,37 @@ async function expireContextFiles({ profileDirectory, today }) {
 }
 
 export async function expireProfiles({ profileDirectory, today }) {
-  const profileFileNames = await listMarkdownFileNames(profileDirectory)
-  const archiveDirectory = resolve(profileDirectory, '..', 'archive')
-  await Promise.all([profileDirectory, archiveDirectory].map(removeInterruptedWrites))
-  const archivedLinesByDomain = {}
-  const failureMessagesByDomain = {}
-  for (const profileFileName of profileFileNames) {
-    const domain = basename(profileFileName, '.md')
-    try {
-      const archivedLineCount = await expireProfileFile({ profileDirectory, archiveDirectory, profileFileName, today })
-      if (archivedLineCount > 0) archivedLinesByDomain[domain] = archivedLineCount
-    } catch (error) {
-      failureMessagesByDomain[domain] = error.message
+  const memoryDirectory = resolve(profileDirectory, '..')
+  const archiveDirectory = resolve(memoryDirectory, 'archive')
+  return withMemoryArchiveLock(memoryDirectory, async () => {
+    const profileFileNames = await listMarkdownFileNames(profileDirectory)
+    await Promise.all([profileDirectory, archiveDirectory].map(removeInterruptedWrites))
+    const archivedLinesByDomain = {}
+    const failureMessagesByDomain = {}
+    for (const profileFileName of profileFileNames) {
+      const domain = basename(profileFileName, '.md')
+      try {
+        const archivedLineCount = await expireProfileFile({ profileDirectory, archiveDirectory, profileFileName, today })
+        if (archivedLineCount > 0) archivedLinesByDomain[domain] = archivedLineCount
+      } catch (error) {
+        failureMessagesByDomain[domain] = error.message
+      }
     }
-  }
-  const expiredContexts = await expireContextFiles({ profileDirectory, today })
-  return { archivedLinesByDomain, failureMessagesByDomain, ...expiredContexts }
+    const expiredContexts = await expireContextFiles({ profileDirectory, today })
+    return { archivedLinesByDomain, failureMessagesByDomain, ...expiredContexts }
+  })
+}
+
+export function archiveMemoryEntries({ profileDirectory, profile = [], context = [], today, environment }) {
+  return archiveMemoryBatch({
+    profileDirectory,
+    input: { profile, context },
+    today,
+    environment,
+    findProfileGrammarViolations,
+    parseProfileLine,
+    parseProfileValue,
+  })
 }
 
 export async function pickBlank({ profileDirectory, domain, today, notAskedWithinDays: notAskedWindowDays }) {
@@ -401,41 +335,91 @@ function parseExpireCommandOptions(optionArguments) {
   return { today, profileDirectory: optionValuesByName.get('--dir') }
 }
 
+function parseArchiveCommandOptions(optionArguments) {
+  const { flags, optionValuesByName } = parseOptionArguments(optionArguments, new Set(['--stdin']), new Set(['--today', '--dir']))
+  if (!flags.has('--stdin')) throw new Error('The --stdin option is required')
+  const today = optionValuesByName.get('--today')
+  if (today && !isCalendarDate(today)) throw new Error(`Invalid date: ${today}`)
+  return { today, profileDirectory: optionValuesByName.get('--dir') }
+}
+
 function parseProfileCommandOptions(commandArguments) {
   const [command, ...optionArguments] = commandArguments
   if (command === 'blanks') return { command, ...parseBlanksCommandOptions(optionArguments) }
   if (command === 'expire') return { command, ...parseExpireCommandOptions(optionArguments) }
+  if (command === 'archive') return { command, ...parseArchiveCommandOptions(optionArguments) }
   throw new Error('Unknown command')
 }
 
-export async function runProfileCommand(commandArguments, { profileDirectory = getProfileDirectory(), writeOutput = console.log, writeError = console.error, now = new Date() } = {}) {
+async function runArchiveSubcommand({ commandOptions, profileDirectory, environment, readStandardInput, writeOutput, writeError, now }) {
+  if (environment?.GLISSA_RUNTIME_SESSION === '1' && commandOptions.profileDirectory) {
+    writeError('Runtime session may not override --dir on archive')
+    return addUsageExitCode
+  }
+  let archiveInput
+  try {
+    archiveInput = JSON.parse(await readStandardInput())
+  } catch (error) {
+    writeError(`Invalid archive input JSON: ${error.message}`)
+    return addUsageExitCode
+  }
+  try {
+    const archived = await archiveMemoryBatch({
+      profileDirectory: commandOptions.profileDirectory || profileDirectory,
+      input: archiveInput,
+      today: commandOptions.today || formatMachineCalendarDate(now),
+      environment,
+      findProfileGrammarViolations,
+      parseProfileLine,
+      parseProfileValue,
+    })
+    archived.archivedProfileFields.forEach(({ domain, field }) => writeOutput(`profile/${domain}.md: archived ${field}`))
+    archived.archivedContextFiles.forEach((contextFileName) => writeOutput(`context/${contextFileName}: archived`))
+    return 0
+  } catch (error) {
+    if (error instanceof ProfileArchiveInputError) {
+      writeError(error.message)
+      return addUsageExitCode
+    }
+    throw error
+  }
+}
+
+async function runExpireSubcommand({ commandOptions, profileDirectory, writeOutput, writeError, now }) {
+  const expiredProfiles = await expireProfiles({
+    profileDirectory: commandOptions.profileDirectory || profileDirectory,
+    today: commandOptions.today || formatMachineCalendarDate(now),
+  })
+  const archivedDomains = Object.entries(expiredProfiles.archivedLinesByDomain)
+  const failedDomains = Object.entries(expiredProfiles.failureMessagesByDomain)
+  const archivedContextFiles = expiredProfiles.archivedContextFiles
+  const failedContextFiles = Object.entries(expiredProfiles.failureMessagesByContextFile)
+  archivedDomains.forEach(([domain, archivedLineCount]) => writeOutput(`${domain}: ${archivedLineCount} archived`))
+  archivedContextFiles.forEach((contextFileName) => writeOutput(`context/${contextFileName}: archived`))
+  failedDomains.forEach(([domain, failureMessage]) => writeError(`${domain}: ${failureMessage}`))
+  failedContextFiles.forEach(([contextFileName, failureMessage]) => writeError(`context/${contextFileName}: ${failureMessage}`))
+  if (failedDomains.length > 0) return expireFailureExitCode
+  if (archivedDomains.length === 0 && archivedContextFiles.length === 0) {
+    writeOutput('nothing to do')
+    return nothingToDoExitCode
+  }
+  return 0
+}
+
+export async function runProfileCommand(commandArguments, { environment = process.env, profileDirectory = getProfileDirectory(environment), writeOutput = console.log, writeError = console.error, readStandardInput = readProcessStandardInput, now = new Date() } = {}) {
   let commandOptions
   try {
     commandOptions = parseProfileCommandOptions(commandArguments)
   } catch (error) {
-    writeError('usage: profile.mjs blanks --pick [--domain <slug>] [--dir <path>]\n       profile.mjs expire [--today YYYY-MM-DD] [--dir <path>]')
+    writeError('usage: profile.mjs blanks --pick [--domain <slug>] [--dir <path>]\n       profile.mjs expire [--today YYYY-MM-DD] [--dir <path>]\n       profile.mjs archive --stdin [--today YYYY-MM-DD] [--dir <path>]')
     writeError(error.message)
     return addUsageExitCode
   }
+  if (commandOptions.command === 'archive') {
+    return runArchiveSubcommand({ commandOptions, profileDirectory, environment, readStandardInput, writeOutput, writeError, now })
+  }
   if (commandOptions.command === 'expire') {
-    const expiredProfiles = await expireProfiles({
-      profileDirectory: commandOptions.profileDirectory || profileDirectory,
-      today: commandOptions.today || formatMachineCalendarDate(now),
-    })
-    const archivedDomains = Object.entries(expiredProfiles.archivedLinesByDomain)
-    const failedDomains = Object.entries(expiredProfiles.failureMessagesByDomain)
-    const archivedContextFiles = expiredProfiles.archivedContextFiles
-    const failedContextFiles = Object.entries(expiredProfiles.failureMessagesByContextFile)
-    archivedDomains.forEach(([domain, archivedLineCount]) => writeOutput(`${domain}: ${archivedLineCount} archived`))
-    archivedContextFiles.forEach((contextFileName) => writeOutput(`context/${contextFileName}: archived`))
-    failedDomains.forEach(([domain, failureMessage]) => writeError(`${domain}: ${failureMessage}`))
-    failedContextFiles.forEach(([contextFileName, failureMessage]) => writeError(`context/${contextFileName}: ${failureMessage}`))
-    if (failedDomains.length > 0) return expireFailureExitCode
-    if (archivedDomains.length === 0 && archivedContextFiles.length === 0) {
-      writeOutput('nothing to do')
-      return nothingToDoExitCode
-    }
-    return 0
+    return runExpireSubcommand({ commandOptions, profileDirectory, writeOutput, writeError, now })
   }
   const selectedBlank = await pickBlank({
     profileDirectory: commandOptions.profileDirectory || profileDirectory,
