@@ -9,9 +9,11 @@ const gmailReadOnlyTools = new Set(['get_draft', 'list_drafts', 'get_message', '
 const profileScriptPattern = /\bprofile\.mjs\b/;
 const profileExpirePattern = /\bexpire\b/;
 const profileForbiddenFlagPattern = /(?:^|\s)--(?:dir|today)(?:=|\s|$)/;
-const profileForbiddenEnvPattern = /\b(?:glissa_profile_dir|glissa_data_dir|glissa_runtime_session|glissa_dream_session|glissa_chat_log_dir)\s*=/;
-const dreamForbiddenScriptPattern = /\b(?:content|xpost|money|dispatch)\.mjs\b/;
-const dreamChatPathPattern = /(?:^|[\s/'"=])context\/chat(?:\/|$|[\s'"`;|&)])/;
+const glissaEnvironmentReferencePattern = /\bglissa_[a-z0-9_]+\b/;
+const clearEnvironmentInvocationPattern = /(?:^|[\s;&|])env\s+[^;&|\n]*-(?:[a-z]*i|-ignore-environment)\b/;
+const dreamForbiddenScriptPattern = /\b(?:content|xpost|money|dispatch|chat-log|watch)\.mjs\b/;
+const cdToContextPattern = /\bcd\s+[^\n;&|]*\bcontext\b/;
+const shellTokenSplitPattern = /[\s<>;|&()=]+/;
 
 function readDreamFenceReason(context) {
   if (context.isDreamSession === true) return 'the overnight dream run';
@@ -75,17 +77,45 @@ export function denyDreamFileWrite(toolName, absoluteFilePath, dataDirectory, me
   );
 }
 
+function readConfiguredChatDirectories() {
+  const customDirectory = process.env.GLISSA_CHAT_LOG_DIR;
+  if (!customDirectory) return [];
+  const directories = new Set([path.resolve(customDirectory).toLowerCase()]);
+  try {
+    directories.add(fs.realpathSync(customDirectory).toLowerCase());
+  } catch {
+    return [...directories];
+  }
+  return [...directories];
+}
+
+function isDreamChatToken(rawToken, configuredChatDirectories) {
+  if (!rawToken) return false;
+  const normalizedToken = rawToken.includes('/') ? path.posix.normalize(rawToken) : rawToken;
+  if (/(?:^|\/)context\/chat(?:\/|$)/.test(normalizedToken)) return true;
+  if (/(?:^|\/)context\/[^/\s]*[*?[]/.test(normalizedToken)) return true;
+  return configuredChatDirectories.some((chatDirectory) => normalizedToken === chatDirectory || normalizedToken.startsWith(`${chatDirectory}/`));
+}
+
+function mentionsDreamChatPath(unquotedCommand) {
+  const configuredChatDirectories = readConfiguredChatDirectories();
+  const tokens = unquotedCommand.split(shellTokenSplitPattern).filter(Boolean);
+  if (tokens.some((token) => isDreamChatToken(token, configuredChatDirectories))) return true;
+  if (cdToContextPattern.test(unquotedCommand) && (/\bchat(?:\/|\b)/.test(unquotedCommand) || /[*?[]/.test(unquotedCommand))) return true;
+  return false;
+}
+
 function decideDreamBashRestrictions(toolName, unquotedCommand, context) {
   const fenceReason = readDreamFenceReason(context);
   if (fenceReason === null) return { allow: true };
-  if (profileForbiddenEnvPattern.test(unquotedCommand)) {
-    return denyWithReason(`Write policy denies ${toolName}: ${fenceReason} may not override GLISSA_* session or directory variables.`);
+  if (glissaEnvironmentReferencePattern.test(unquotedCommand) || clearEnvironmentInvocationPattern.test(unquotedCommand)) {
+    return denyWithReason(`Write policy denies ${toolName}: ${fenceReason} may not reference, override, or clear GLISSA_* environment variables.`);
   }
   if (dreamForbiddenScriptPattern.test(unquotedCommand)) {
-    return denyWithReason(`Write policy denies ${toolName}: ${fenceReason} may not run content.mjs, xpost.mjs, money.mjs, or dispatch.mjs.`);
+    return denyWithReason(`Write policy denies ${toolName}: ${fenceReason} may not run content.mjs, xpost.mjs, money.mjs, dispatch.mjs, chat-log.mjs, or watch.mjs.`);
   }
-  if (dreamChatPathPattern.test(unquotedCommand)) {
-    return denyWithReason(`Write policy denies ${toolName}: ${fenceReason} reads chat only through node scripts/chat-log.mjs recent --since 14d --direction in.`);
+  if (mentionsDreamChatPath(unquotedCommand)) {
+    return denyWithReason(`Write policy denies ${toolName}: ${fenceReason} receives inbound chat only from SessionStart and never reads context/chat directly.`);
   }
   return { allow: true };
 }
@@ -99,7 +129,7 @@ export function decideProfileCommand(toolName, expandedCommandText, context) {
   if (profileExpirePattern.test(unquotedCommand)) {
     return denyWithReason(`Write policy denies ${toolName}: profile.mjs expire runs only from the daily housekeep timer, never from a session.`);
   }
-  if (profileForbiddenFlagPattern.test(unquotedCommand) || profileForbiddenEnvPattern.test(unquotedCommand)) {
+  if (profileForbiddenFlagPattern.test(unquotedCommand) || glissaEnvironmentReferencePattern.test(unquotedCommand)) {
     return denyWithReason(`Write policy denies ${toolName}: runtime sessions may not pass --dir, --today, or GLISSA_* overrides to profile.mjs.`);
   }
   return { allow: true };

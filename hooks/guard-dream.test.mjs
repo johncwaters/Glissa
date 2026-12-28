@@ -61,6 +61,8 @@ async function withDreamHookFixture(testFunction) {
       GLISSA_LOG_FILE: join(temporaryDirectory, 'glissa.jsonl'),
       GLISSA_RUNTIME_SESSION: '1',
     };
+    delete environment.GLISSA_DREAM_SESSION;
+    delete environment.GLISSA_CHAT_LOG_DIR;
     await testFunction({ temporaryDirectory, dataDirectory, memoryDirectory, transcriptPath, environment });
   });
 }
@@ -80,7 +82,7 @@ test('guard hook enforces read-only external connectors, archive-only memory, an
       { toolName: 'Bash', toolInput: { command: 'scripts/gog-calendar.sh --account personal calendar events --from 2026-12-13T00:00:00-07:00 --to 2027-01-27T00:00:00-07:00 --json' } },
       { toolName: 'Bash', toolInput: { command: 'node scripts/profile.mjs archive --stdin < .scratch/archive.json' } },
       { toolName: 'Bash', toolInput: { command: 'node scripts/tasks.mjs done --stdin < .scratch/done.json' } },
-      { toolName: 'Bash', toolInput: { command: 'node scripts/chat-log.mjs recent --since 14d --direction in --max-bytes 16000 --json' } },
+      { toolName: 'Bash', toolInput: { command: 'wc -w context/situation.md' } },
       { toolName: 'Write', toolInput: { file_path: join(dataDirectory, 'context', 'dream.md'), content: '# Dream report\n' } },
       { toolName: 'Write', toolInput: { file_path: join(dataDirectory, 'context', 'situation.md'), content: '## Waiting on the operator\n' } },
       { toolName: 'Write', toolInput: { file_path: join(dataDirectory, '.scratch', 'archive.json'), content: '{"profile":[]}\n' } },
@@ -106,12 +108,26 @@ test('guard hook enforces read-only external connectors, archive-only memory, an
       { toolName: 'Write', toolInput: { file_path: join(dataDirectory, 'content', 'plan.json'), content: '{"posts":[]}\n' }, expectedPattern: /writes only context\/situation\.md, context\/dream\.md, and scratch files/ },
       { toolName: 'Write', toolInput: { file_path: join(dataDirectory, 'browse-domains.json'), content: '[]\n' }, expectedPattern: /writes only context\/situation\.md, context\/dream\.md, and scratch files/ },
       { toolName: 'Write', toolInput: { file_path: join(dataDirectory, 'calendar-allow.json'), content: '{} \n' }, expectedPattern: /writes only context\/situation\.md, context\/dream\.md, and scratch files/ },
-      { toolName: 'Bash', toolInput: { command: 'node scripts/content.mjs set L01 status=skipped' }, expectedPattern: /content\.mjs, xpost\.mjs, money\.mjs, or dispatch\.mjs/ },
-      { toolName: 'Bash', toolInput: { command: 'node scripts/"con""tent.mjs" add' }, expectedPattern: /content\.mjs, xpost\.mjs, money\.mjs, or dispatch\.mjs/ },
+      { toolName: 'Bash', toolInput: { command: 'node scripts/content.mjs set L01 status=skipped' }, expectedPattern: /content\.mjs, xpost\.mjs, money\.mjs, dispatch\.mjs, chat-log\.mjs, or watch\.mjs/ },
+      { toolName: 'Bash', toolInput: { command: 'node scripts/"con""tent.mjs" add' }, expectedPattern: /content\.mjs, xpost\.mjs, money\.mjs, dispatch\.mjs, chat-log\.mjs, or watch\.mjs/ },
+      { toolName: 'Bash', toolInput: { command: 'node scripts/chat-log.mjs recent --direction out --json' }, expectedPattern: /chat-log\.mjs/ },
+      { toolName: 'Bash', toolInput: { command: 'node scripts/watch.mjs digest --stdin < .scratch/d.json' }, expectedPattern: /watch\.mjs/ },
       { toolName: 'Bash', toolInput: { command: 'node scripts/dispatch.mjs flights' }, expectedPattern: /dispatch\.mjs/ },
       { toolName: 'Bash', toolInput: { command: 'GLISSA_DREAM_SESSION=0 node scripts/chat-log.mjs recent --direction out --json' }, expectedPattern: /GLISSA_\*/ },
+      { toolName: 'Bash', toolInput: { command: 'env -u GLISSA_DREAM_SESSION node scripts/profile.mjs archive --stdin < .scratch/archive.json' }, expectedPattern: /GLISSA_\*/ },
+      { toolName: 'Bash', toolInput: { command: 'unset GLISSA_DREAM_SESSION && node scripts/profile.mjs archive --stdin < .scratch/archive.json' }, expectedPattern: /GLISSA_\*/ },
+      { toolName: 'Bash', toolInput: { command: 'export -n GLISSA_DREAM_SESSION && node scripts/profile.mjs archive --stdin < .scratch/archive.json' }, expectedPattern: /GLISSA_\*/ },
+      { toolName: 'Bash', toolInput: { command: 'GLISSA_DREAM_SESSION+=0 node scripts/profile.mjs archive --stdin < .scratch/archive.json' }, expectedPattern: /GLISSA_\*/ },
+      { toolName: 'Bash', toolInput: { command: 'env -i node scripts/profile.mjs archive --stdin < .scratch/archive.json' }, expectedPattern: /GLISSA_\*/ },
+      { toolName: 'Bash', toolInput: { command: 'GLISSA_TASKS_FILE=calendar-allow.json node scripts/tasks.mjs done --stdin < .scratch/done.json' }, expectedPattern: /GLISSA_\*/ },
+      { toolName: 'Bash', toolInput: { command: 'GLISSA_STATE_DIR=/tmp/x node scripts/tasks.mjs list --all --json' }, expectedPattern: /GLISSA_\*/ },
       { toolName: 'Bash', toolInput: { command: 'GLISSA_CHAT_LOG_DIR=/tmp/x node scripts/chat-log.mjs recent --json' }, expectedPattern: /GLISSA_\*/ },
-      { toolName: 'Bash', toolInput: { command: 'cat context/chat/2026-12-27.jsonl' }, expectedPattern: /chat-log\.mjs recent --since 14d --direction in/ },
+      { toolName: 'Bash', toolInput: { command: 'cat context/chat/2026-12-27.jsonl' }, expectedPattern: /SessionStart and never reads context\/chat directly/ },
+      { toolName: 'Bash', toolInput: { command: 'cat <context/chat/2026-12-27.jsonl' }, expectedPattern: /SessionStart and never reads context\/chat directly/ },
+      { toolName: 'Bash', toolInput: { command: 'cat context//chat/2026-12-27.jsonl' }, expectedPattern: /SessionStart and never reads context\/chat directly/ },
+      { toolName: 'Bash', toolInput: { command: 'cat context/./chat/2026-12-27.jsonl' }, expectedPattern: /SessionStart and never reads context\/chat directly/ },
+      { toolName: 'Bash', toolInput: { command: 'cat context/ch?t/2026-12-27.jsonl' }, expectedPattern: /SessionStart and never reads context\/chat directly/ },
+      { toolName: 'Bash', toolInput: { command: 'cd context && cat chat/2026-12-27.jsonl' }, expectedPattern: /SessionStart and never reads context\/chat directly/ },
       { toolName: 'Bash', toolInput: { command: 'node scripts/profile.mjs expire --today 9999-12-31' }, expectedPattern: /profile\.mjs expire/ },
       { toolName: 'Bash', toolInput: { command: 'node scripts/"prof""ile.mjs" "ex""pire"' }, expectedPattern: /profile\.mjs expire/ },
       { toolName: 'Bash', toolInput: { command: 'node scripts/profile.mjs archive --stdin --dir memory/archive' }, expectedPattern: /--dir, --today, or GLISSA_\*/ },
@@ -129,6 +145,14 @@ test('guard hook enforces read-only external connectors, archive-only memory, an
     await symlink(join(memoryDirectory, 'contacts.md'), join(dataDirectory, 'context', 'dream.md'));
     const symlinkDreamWrite = runTool('Write', { file_path: join(dataDirectory, 'context', 'dream.md'), content: 'poison\n' });
     assert.equal(symlinkDreamWrite.allow, false);
+
+    const customChatDir = join(dataDirectory, 'custom-chat-dir');
+    const customChatRead = runTool('Bash', { command: `cat ${join(customChatDir, '2026-12-27.jsonl')}` }, transcriptPath, {
+      ...environment,
+      GLISSA_CHAT_LOG_DIR: customChatDir,
+    });
+    assert.equal(customChatRead.allow, false);
+    assert.match(customChatRead.reason, /SessionStart and never reads context\/chat directly/);
 
     const dailyBriefTranscriptPath = join(dataDirectory, 'brief.jsonl');
     await writeFile(
