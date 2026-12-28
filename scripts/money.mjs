@@ -10,7 +10,7 @@ import { addMonths, averageMonths, classifyRecords, formatMoney, getPeriod, getW
 import { addDays } from '../lib/calendar-date.mjs'
 import { getLocalDateAndMinutes } from '../lib/time-zone.mjs'
 import { resolveOperatorTimeZone } from './operator-time-zone.mjs'
-import { addOrderMails, createEmptyOrderMail, describeOrderMail, dropMailReadByOlderParser, isOrderMailDue, readOrderMails } from './order-mail.mjs'
+import { addOrderMails, createEmptyOrderMail, describeOrderMail, dropMailReadByOlderParser, readOrderMails } from './order-mail.mjs'
 import { getProfileDirectory } from './profile.mjs'
 import { describeSimilarPurchases, describeStaples } from './purchases.mjs'
 import { describeRepeatingCharges } from './repeating-charges.mjs'
@@ -157,10 +157,14 @@ function raiseItems(ledger, today, now) {
   const raisedByKey = new Map(ledger.raised.map((item) => [item.key, item]))
   const currentItems = listCurrentItemKeys(ledger, today).map((key) => ({ raisedAt: now.toISOString(), ...raisedByKey.get(key), key, isCurrent: true, lastCurrentOn: today }))
   const currentKeys = new Set(currentItems.map((item) => item.key))
+  const activeFailures = ledger.firstFailedAt
+    ? ledger.raised.filter((item) => item.isCurrent && !currentKeys.has(item.key) && (item.isSyncFailure === true || /^(stale|token refused):/.test(item.key)))
+    : []
+  const keptKeys = new Set([...currentKeys, ...activeFailures.map(({ key }) => key)])
   const pastItems = ledger.raised
-    .filter((item) => !currentKeys.has(item.key) && item.lastCurrentOn >= addDays(today, -raisedItemMemoryDays))
+    .filter((item) => !keptKeys.has(item.key) && item.lastCurrentOn >= addDays(today, -raisedItemMemoryDays))
     .map((item) => ({ ...item, isCurrent: false }))
-  return [...currentItems, ...pastItems]
+  return [...currentItems, ...activeFailures, ...pastItems]
 }
 
 function getToday(environment, now) {
@@ -193,7 +197,12 @@ async function syncHistory({ environment, callWalletTool, today }) {
 async function syncOrderMail({ environment, now }) {
   const timeZone = resolveOperatorTimeZone({ profileDirectory: getProfileDirectory(environment), now })
   const orderMailRead = await readOrderMails({ environment, ledger: await readMoneyLedger(environment), today: getToday(environment, now), timeZone })
-  return updateMoneyLedger(environment, (ledger) => addOrderMails(ledger, orderMailRead))
+  return updateMoneyLedger(environment, (ledger) => {
+    const previousOrderCount = ledger.orderMails.length
+    const updatedLedger = addOrderMails(ledger, orderMailRead)
+    if (updatedLedger.orderMails.length === previousOrderCount || !updatedLedger.lastSyncedOn) return updatedLedger
+    return { ...updatedLedger, raised: raiseItems(updatedLedger, updatedLedger.lastSyncedOn, now) }
+  })
 }
 
 function recordSyncFailure(environment, now, error) {
@@ -204,7 +213,7 @@ function recordSyncFailure(environment, now, error) {
     const staleKey = `${isTokenRefused ? 'token refused' : 'stale'}: Wallet unread since ${unreadSince.slice(0, 10)}`
     const isAlreadyRaised = ledger.raised.some((item) => item.key === staleKey)
     if (isAlreadyRaised || (!isTokenRefused && now.getTime() - Date.parse(unreadSince) < staleAfterMs)) return { ...ledger, firstFailedAt }
-    return { ...ledger, firstFailedAt, raised: [...ledger.raised, { key: staleKey, raisedAt: now.toISOString(), isCurrent: true }] }
+    return { ...ledger, firstFailedAt, raised: [...ledger.raised, { key: staleKey, raisedAt: now.toISOString(), isCurrent: true, isSyncFailure: true }] }
   })
 }
 
@@ -227,7 +236,7 @@ export async function isMoneyMessageDue({ environment = process.env, now = new D
       ledger = await recordSyncFailure(environment, now, error)
     }
   }
-  if (isOrderMailDue(ledger, today)) ledger = await syncOrderMail({ environment, now })
+  ledger = await syncOrderMail({ environment, now })
   return (await listPendingItems(ledger, environment)).length > 0
 }
 
@@ -235,10 +244,9 @@ function describeCashFlow(label, summary) {
   return `${label}: income ${formatMoney(summary.income)}, spending ${formatMoney(summary.spending)} with ${formatMoney(summary.cash)} of it cash withdrawn, fixed bills ${formatMoney(summary.fixedBills)}, debt payments ${formatMoney(summary.debtPayments)}, net ${formatMoney(summary.net)}; not counted, unclassified transfers out ${formatMoney(summary.unclassifiedOut)}, in ${formatMoney(summary.unclassifiedIn)}`
 }
 
-function describeBudgets(ledger, today) {
+function describeBudgets(ledger, today, classifiedRecords) {
   if (ledger.budgets.length === 0) return ['No budget is set.']
   if (!ledger.lastSyncedOn) return ['Not measured, because Wallet records are not read yet.']
-  const classifiedRecords = classifyRecords(ledger)
   return ledger.budgets.flatMap((budget) => {
     const currentPeriod = getPeriod(budget.period, today)
     const previousPeriod = getPeriod(budget.period, addDays(currentPeriod.start, -1))
@@ -249,21 +257,20 @@ function describeBudgets(ledger, today) {
   })
 }
 
-function listCashFlow(ledger, today) {
+function listCashFlow(ledger, today, classifiedRecords) {
   const oldestMonth = ledger.records.reduce((oldestDay, record) => (record.day < oldestDay ? record.day : oldestDay), today).slice(0, 7)
   const fullMonths = Array.from({ length: cashFlowMonths }, (_, monthIndex) => addMonths(today.slice(0, 7), monthIndex - cashFlowMonths)).filter((month) => month >= oldestMonth)
-  const classifiedRecords = classifyRecords(ledger)
   const summaries = fullMonths.map((month) => summarizeMonth(classifiedRecords, month))
   if (summaries.length === 0) return ['No full month is read yet.']
   const recentSummaries = summaries.slice(-averagedMonths)
   return [...summaries.map((summary) => describeCashFlow(summary.month, summary)), describeCashFlow(`Average of last ${recentSummaries.length} full months`, averageMonths(recentSummaries))]
 }
 
-function listTransfersToPlace(ledger, today) {
+function listTransfersToPlace(ledger, today, classifiedRecords) {
   const accountNameById = new Map(ledger.accounts.map((account) => [account.id, account.name]))
   const oldestDay = `${addMonths(today.slice(0, 7), -1)}-01`
   const newestSettledDay = addDays(today, -maxMatchedDays)
-  const unplaced = classifyRecords(ledger).filter((record) => record.class === 'unclassified' && record.day >= oldestDay)
+  const unplaced = classifiedRecords.filter((record) => record.class === 'unclassified' && record.day >= oldestDay)
   const transfers = unplaced.filter((record) => record.day < newestSettledDay).sort((firstRecord, secondRecord) => secondRecord.day.localeCompare(firstRecord.day))
   const sumWhere = (isIncluded) => formatMoney(Math.abs(transfers.filter(isIncluded).reduce((total, record) => total + record.amount, 0)))
   const waitingCount = unplaced.length - transfers.length
@@ -332,15 +339,16 @@ function listRepeatingCharges(ledger, readOn) {
 async function createReport(ledger, environment, today) {
   const pendingItems = await listPendingItems(ledger, environment)
   const readOn = ledger.lastSyncedOn ?? today
+  const classifiedRecords = classifyRecords(ledger)
   const sections = [
     ['Due now', pendingItems.map((item) => item.key)],
-    [`Budgets as of ${readOn}`, describeBudgets(ledger, readOn)],
-    ['Cash flow per full month', listCashFlow(ledger, readOn)],
-    ['Transfers to place, last month and this month', listTransfersToPlace(ledger, readOn)],
+    [`Budgets as of ${readOn}`, describeBudgets(ledger, readOn, classifiedRecords)],
+    ['Cash flow per full month', listCashFlow(ledger, readOn, classifiedRecords)],
+    ['Transfers to place, last month and this month', listTransfersToPlace(ledger, readOn, classifiedRecords)],
     ['Debts', ledger.debts.map((debt) => describeDebt(debt, ledger, today))],
     ['Payoff', describePayoff(ledger, today, { extra: 0, order: 'rate' })],
     ['Repeating charges', listRepeatingCharges(ledger, readOn)],
-    ['Staples', [...describeStaples(ledger, today), ...describeOrderMail(ledger)]],
+    ['Staples', [...describeStaples(ledger, today, classifiedRecords), ...describeOrderMail(ledger)]],
     ['Accounts', describeAccounts(ledger)],
     ['Rules', describeRules(ledger)],
   ]
