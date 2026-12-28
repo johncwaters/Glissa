@@ -142,6 +142,9 @@ test('the live session runs its task ledger past the auto mode classifier', () =
   const glissaAllowRules = readJsonFileSync(glissaSettingsFilePath).permissions.allow;
 
   assert.ok(glissaAllowRules.includes('Bash(node scripts/tasks.mjs *)'));
+  assert.ok(glissaAllowRules.includes('Bash(node scripts/profile.mjs archive --stdin*)'));
+  assert.ok(glissaAllowRules.includes('Bash(node scripts/profile.mjs blanks --pick*)'));
+  assert.equal(glissaAllowRules.includes('Bash(node scripts/profile.mjs *)'), false);
   assert.ok(glissaAllowRules.includes('Bash(node scripts/content.mjs *)'));
   for (const fileReadingScriptName of ['reply-format.mjs', 'serve-results.mjs']) {
     assert.ok(

@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readRecordedPageText } from './browse-page-origin.mjs';
-import { moneyCommandName } from '../scripts/dispatch-modes.mjs';
+import { dreamCommandName, moneyCommandName } from '../scripts/dispatch-modes.mjs';
 import { resolveGlissaStateDirectory } from '../lib/glissa-paths.mjs';
 import {
   channelAttributeNamesThePluginAlwaysEmits,
@@ -27,7 +27,7 @@ export const operatorExchangeMaxGapMs = 10 * 60 * 1000;
 export const operatorExchangeMaxMessages = 3;
 
 export { telegramChannelSource };
-export const commandNamesOnlyATimerDispatchStarts = new Set(['daily-brief', 'tasks', 'mail-watch', 'content', moneyCommandName]);
+export const commandNamesOnlyATimerDispatchStarts = new Set(['daily-brief', 'tasks', 'mail-watch', 'content', moneyCommandName, dreamCommandName]);
 
 const channelOpeningMarker = `<${channelTagName}`;
 const channelClosingMarker = `</${channelTagName}>`;
@@ -140,13 +140,40 @@ function readOperatorChatId(entries) {
 }
 
 function collectMessageBlocksThroughEntry(entries, latestEntryIndex, operatorChatId) {
-  const blocksOldestFirst = [];
+  const latestBlocks = readChannelEntry(getEntryText(entries[latestEntryIndex]), operatorChatId).blocks;
+  const latestBlock = latestBlocks[latestBlocks.length - 1];
+  if (latestBlock.isForwarded || latestBlock.text.length === 0) return [latestBlock];
+  const blocksNewestFirst = [latestBlock];
+  let collectedLength = latestBlock.text.length;
+  let previouslyCollectedSentAtMs = latestBlock.sentAtMs;
   for (let entryIndex = latestEntryIndex; entryIndex >= 0; entryIndex -= 1) {
-    const channelEntry = readChannelEntry(getEntryText(entries[entryIndex]), operatorChatId);
-    if (channelEntry.isPoisoned) return blocksOldestFirst;
-    blocksOldestFirst.unshift(...channelEntry.blocks);
+    const channelEntry = entryIndex === latestEntryIndex ? { isPoisoned: false, blocks: latestBlocks } : readChannelEntry(getEntryText(entries[entryIndex]), operatorChatId);
+    if (channelEntry.isPoisoned) break;
+    const lastBlockIndex = entryIndex === latestEntryIndex ? channelEntry.blocks.length - 2 : channelEntry.blocks.length - 1;
+    let shouldStop = false;
+    for (let blockIndex = lastBlockIndex; blockIndex >= 0; blockIndex -= 1) {
+      if (blocksNewestFirst.length >= operatorExchangeMaxMessages) {
+        shouldStop = true;
+        break;
+      }
+      const earlierBlock = channelEntry.blocks[blockIndex];
+      if (!followsWithinTheExchangeGap(earlierBlock.sentAtMs, latestBlock.sentAtMs) || !followsWithinTheExchangeGap(earlierBlock.sentAtMs, previouslyCollectedSentAtMs)) {
+        shouldStop = true;
+        break;
+      }
+      previouslyCollectedSentAtMs = earlierBlock.sentAtMs;
+      if (earlierBlock.isForwarded) continue;
+      const lengthWithEarlierMessage = collectedLength + operatorMessageSeparator.length + earlierBlock.text.length;
+      if (lengthWithEarlierMessage > operatorExchangeMaxLength) {
+        shouldStop = true;
+        break;
+      }
+      blocksNewestFirst.push(earlierBlock);
+      collectedLength = lengthWithEarlierMessage;
+    }
+    if (shouldStop) break;
   }
-  return blocksOldestFirst;
+  return blocksNewestFirst.reverse();
 }
 
 function followsWithinTheExchangeGap(earlierSentAtMs, laterSentAtMs) {
@@ -186,6 +213,22 @@ function collectExchangeMessages(blocksOldestFirst) {
 
 const unusableOperatorTurn = { origin: operatorTurnOrigin, request: '', newestMessage: '', requestedAtMs: null };
 
+function createTimerTurnOrigin(timerCommandName) {
+  return { origin: timerTurnOrigin, timerCommandName, request: '', newestMessage: '', requestedAtMs: null };
+}
+
+function hasDreamTurnSinceLastOperatorMessage(entries, startIndex, operatorChatId) {
+  for (let entryIndex = startIndex; entryIndex >= 0; entryIndex -= 1) {
+    const entryText = getEntryText(entries[entryIndex]);
+    if (entryText.length === 0) continue;
+    const channelEntry = readChannelEntry(entryText, operatorChatId);
+    if (!channelEntry.isPoisoned && channelEntry.blocks.length > 0) return false;
+    const commandMatch = commandNamePattern.exec(entryText);
+    if (commandMatch && commandMatch[1] === dreamCommandName) return true;
+  }
+  return false;
+}
+
 export function readTurnOrigin(transcriptText) {
   const entries = parseTranscriptLines(transcriptText);
   const operatorChatId = readOperatorChatId(entries);
@@ -193,7 +236,10 @@ export function readTurnOrigin(transcriptText) {
     const entryText = getEntryText(entries[entryIndex]);
     if (entryText.length === 0) continue;
     const channelEntry = readChannelEntry(entryText, operatorChatId);
-    if (channelEntry.isPoisoned) return unusableOperatorTurn;
+    if (channelEntry.isPoisoned) {
+      if (hasDreamTurnSinceLastOperatorMessage(entries, entryIndex - 1, operatorChatId)) return createTimerTurnOrigin(dreamCommandName);
+      return unusableOperatorTurn;
+    }
     if (channelEntry.blocks.length > 0) {
       const blocksOldestFirst = collectMessageBlocksThroughEntry(entries, entryIndex, operatorChatId);
       return {
@@ -205,7 +251,10 @@ export function readTurnOrigin(transcriptText) {
     }
     const commandMatch = commandNamePattern.exec(entryText);
     if (commandMatch && commandNamesOnlyATimerDispatchStarts.has(commandMatch[1])) {
-      return { origin: timerTurnOrigin, timerCommandName: commandMatch[1], request: '', newestMessage: '', requestedAtMs: null };
+      if (commandMatch[1] !== dreamCommandName && hasDreamTurnSinceLastOperatorMessage(entries, entryIndex - 1, operatorChatId)) {
+        return createTimerTurnOrigin(dreamCommandName);
+      }
+      return createTimerTurnOrigin(commandMatch[1]);
     }
   }
   return { origin: unknownTurnOrigin, request: '', newestMessage: '', requestedAtMs: null };
@@ -223,11 +272,11 @@ function readTranscriptFile(transcriptFilePath) {
 }
 
 function readTurnOriginFromTranscript(transcriptPath, readTranscript) {
-  if (typeof transcriptPath !== 'string' || transcriptPath.length === 0) return null;
+  if (typeof transcriptPath !== 'string' || transcriptPath.length === 0) return { status: 'missing', turn: null };
   try {
-    return readTurnOrigin(readTranscript(transcriptPath));
+    return { status: 'ok', turn: readTurnOrigin(readTranscript(transcriptPath)) };
   } catch {
-    return null;
+    return { status: 'unreadable', turn: null };
   }
 }
 
@@ -237,7 +286,9 @@ export function readOperatorTurn(
   transcriptPath,
   { readTranscript = readTranscriptFile, readClockMs = Date.now } = {}
 ) {
-  const turn = readTurnOriginFromTranscript(transcriptPath, readTranscript);
+  const transcriptOutcome = readTurnOriginFromTranscript(transcriptPath, readTranscript);
+  if (transcriptOutcome.status === 'unreadable') return { ...emptyOperatorTurn, isTranscriptUnreadable: true };
+  const turn = transcriptOutcome.turn;
   if (!turn) return emptyOperatorTurn;
   if (turn.origin === timerTurnOrigin) return { ...emptyOperatorTurn, isTimerStartedTurn: true, timerCommandName: turn.timerCommandName };
   if (turn.origin !== operatorTurnOrigin) return emptyOperatorTurn;
@@ -360,7 +411,7 @@ export function judgeBrowseAction({
   if (typeof transcriptPath !== 'string' || transcriptPath.length === 0) {
     return { allow: false, reason: 'the session transcript is unavailable' };
   }
-  const turn = readTurnOriginFromTranscript(transcriptPath, readTranscript);
+  const turn = readTurnOriginFromTranscript(transcriptPath, readTranscript).turn;
   if (!turn) return { allow: false, reason: 'the session transcript could not be read' };
   if (turn.origin === timerTurnOrigin) {
     return { allow: false, reason: 'a timer tick never submits, only a turn the operator started does' };

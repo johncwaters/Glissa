@@ -3,7 +3,7 @@ import { basename, resolve } from 'node:path'
 import { formatMachineCalendarDate, isCalendarDate } from '../lib/calendar-date.mjs'
 import { addUsageExitCode, isMainModule, nothingToDoExitCode, parseFlags, readProcessStandardInput, runCommandLine } from './command-line.mjs'
 import { readFrontmatter } from './frontmatter.mjs'
-import { resolveDataPath } from '../lib/glissa-paths.mjs'
+import { canonicalDirectory, resolveDataPath } from '../lib/glissa-paths.mjs'
 import { removeInterruptedWrites } from '../lib/json-file.mjs'
 import { archiveMemoryBatch, archiveProfileLinesInText, moveContextFileToArchive, ProfileArchiveInputError, withMemoryArchiveLock, writeArchivedProfileDomain } from './profile-archive.mjs'
 
@@ -244,6 +244,11 @@ async function expireContextFiles({ profileDirectory, today }) {
 export async function expireProfiles({ profileDirectory, today }) {
   const memoryDirectory = resolve(profileDirectory, '..')
   const archiveDirectory = resolve(memoryDirectory, 'archive')
+  const canonicalProfileDirectory = await canonicalDirectory(profileDirectory)
+  const canonicalArchiveDirectory = await canonicalDirectory(archiveDirectory)
+  if (basename(canonicalProfileDirectory) !== 'profile' || canonicalProfileDirectory === canonicalArchiveDirectory) {
+    throw new Error('Expire target must be a profile directory distinct from archive')
+  }
   return withMemoryArchiveLock(memoryDirectory, async () => {
     const profileFileNames = await listMarkdownFileNames(profileDirectory)
     await Promise.all([profileDirectory, archiveDirectory].map(removeInterruptedWrites))
@@ -352,8 +357,8 @@ function parseProfileCommandOptions(commandArguments) {
 }
 
 async function runArchiveSubcommand({ commandOptions, profileDirectory, environment, readStandardInput, writeOutput, writeError, now }) {
-  if (environment?.GLISSA_RUNTIME_SESSION === '1' && commandOptions.profileDirectory) {
-    writeError('Runtime session may not override --dir on archive')
+  if (environment?.GLISSA_RUNTIME_SESSION === '1' && (commandOptions.profileDirectory || commandOptions.today)) {
+    writeError('Runtime session may not override --dir or --today on archive')
     return addUsageExitCode
   }
   let archiveInput
@@ -385,7 +390,11 @@ async function runArchiveSubcommand({ commandOptions, profileDirectory, environm
   }
 }
 
-async function runExpireSubcommand({ commandOptions, profileDirectory, writeOutput, writeError, now }) {
+async function runExpireSubcommand({ commandOptions, profileDirectory, environment, writeOutput, writeError, now }) {
+  if (environment?.GLISSA_RUNTIME_SESSION === '1') {
+    writeError('Runtime session may not run profile.mjs expire')
+    return addUsageExitCode
+  }
   const expiredProfiles = await expireProfiles({
     profileDirectory: commandOptions.profileDirectory || profileDirectory,
     today: commandOptions.today || formatMachineCalendarDate(now),
@@ -406,6 +415,30 @@ async function runExpireSubcommand({ commandOptions, profileDirectory, writeOutp
   return 0
 }
 
+async function runBlanksSubcommand({ commandOptions, profileDirectory, environment, writeOutput, writeError, now }) {
+  if (environment?.GLISSA_RUNTIME_SESSION === '1') {
+    if (commandOptions.profileDirectory) {
+      writeError('Runtime session may not override --dir on blanks')
+      return addUsageExitCode
+    }
+    const configuredProfileDirectory = await canonicalDirectory(resolveDataPath(environment, 'memory/profile'))
+    if (await canonicalDirectory(profileDirectory) !== configuredProfileDirectory) {
+      writeError('Runtime session may read blanks only from its configured memory/profile directory')
+      return addUsageExitCode
+    }
+  }
+  const selectedBlank = await pickBlank({
+    profileDirectory: commandOptions.profileDirectory || profileDirectory,
+    domain: commandOptions.domain,
+    today: formatMachineCalendarDate(now),
+    notAskedWithinDays,
+  })
+  selectedBlank.skipped.forEach((skippedProfilePath) => writeError(skippedProfilePath))
+  if (!selectedBlank.blank) return nothingToDoExitCode
+  writeOutput(JSON.stringify(selectedBlank.blank))
+  return 0
+}
+
 export async function runProfileCommand(commandArguments, { environment = process.env, profileDirectory = getProfileDirectory(environment), writeOutput = console.log, writeError = console.error, readStandardInput = readProcessStandardInput, now = new Date() } = {}) {
   let commandOptions
   try {
@@ -419,18 +452,9 @@ export async function runProfileCommand(commandArguments, { environment = proces
     return runArchiveSubcommand({ commandOptions, profileDirectory, environment, readStandardInput, writeOutput, writeError, now })
   }
   if (commandOptions.command === 'expire') {
-    return runExpireSubcommand({ commandOptions, profileDirectory, writeOutput, writeError, now })
+    return runExpireSubcommand({ commandOptions, profileDirectory, environment, writeOutput, writeError, now })
   }
-  const selectedBlank = await pickBlank({
-    profileDirectory: commandOptions.profileDirectory || profileDirectory,
-    domain: commandOptions.domain,
-    today: formatMachineCalendarDate(now),
-    notAskedWithinDays,
-  })
-  selectedBlank.skipped.forEach((skippedProfilePath) => writeError(skippedProfilePath))
-  if (!selectedBlank.blank) return nothingToDoExitCode
-  writeOutput(JSON.stringify(selectedBlank.blank))
-  return 0
+  return runBlanksSubcommand({ commandOptions, profileDirectory, environment, writeOutput, writeError, now })
 }
 
 if (isMainModule(import.meta.url)) runCommandLine(runProfileCommand)

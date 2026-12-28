@@ -6,6 +6,7 @@ import { formatViolation, isLexicallyAndReallyInsideDirectory, isLexicallyInside
 import { isPlainObject } from '../lib/object-fields.mjs';
 import { trailingProvenanceStampPattern } from '../scripts/profile.mjs';
 import { asFieldMap, decideOperatorStartedTurn, deny, denyWithReason, unreadablePayloadReason } from './guard-decision.mjs';
+import { decideProfileCommand, denyDreamExternalWrite, denyDreamGmailWrite, denyDreamMemoryFileWrite } from './guard-dream.mjs';
 import { decideWalletCommand, decideWalletReadTool } from './guard-wallet.mjs';
 
 const mcpToolPrefix = 'mcp__';
@@ -50,31 +51,11 @@ const browseActTools = new Set([
 ]);
 
 const gmailAllowedTools = new Set([
-  'create_draft',
-  'update_draft',
-  'get_draft',
-  'list_drafts',
-  'get_message',
-  'get_thread',
-  'search_threads',
-  'list_labels',
-  'create_label',
-  'update_label',
-  'label_message',
-  'label_thread',
-  'unlabel_message',
-  'unlabel_thread',
-  'update_message_labels'
+  'create_draft', 'update_draft', 'get_draft', 'list_drafts', 'get_message', 'get_thread', 'search_threads',
+  'list_labels', 'create_label', 'update_label', 'label_message', 'label_thread', 'unlabel_message', 'unlabel_thread', 'update_message_labels'
 ]);
 
-const gmailLabelTools = new Set([
-  'create_label',
-  'label_message',
-  'label_thread',
-  'unlabel_message',
-  'unlabel_thread',
-  'update_message_labels'
-]);
+const gmailLabelTools = new Set(['create_label', 'label_message', 'label_thread', 'unlabel_message', 'unlabel_thread', 'update_message_labels']);
 
 const writableSystemLabelIds = new Set(['UNREAD', 'STARRED', 'IMPORTANT', 'INBOX']);
 const systemLabelIdPattern = /^[A-Z][A-Z0-9_]*$/;
@@ -536,15 +517,13 @@ function isFieldPopulated(value) {
   return Boolean(value);
 }
 
-function decideGmail(actionName, toolName, toolInput) {
+function decideGmail(actionName, toolName, toolInput, context = {}) {
   if (!gmailAllowedTools.has(actionName)) return deny(toolName);
+  const dreamDenial = denyDreamGmailWrite(actionName, toolName, context);
+  if (dreamDenial) return dreamDenial;
   if (!gmailLabelTools.has(actionName)) return { allow: true };
   const malformedFieldName = findMalformedLabelIdField(toolInput);
-  if (malformedFieldName !== undefined) {
-    return denyWithReason(
-      `Write policy denies ${toolName}: ${malformedFieldName} must be an array of label id strings.`
-    );
-  }
+  if (malformedFieldName !== undefined) return denyWithReason(`Write policy denies ${toolName}: ${malformedFieldName} must be an array of label id strings.`);
   const forbiddenLabelId = findForbiddenSystemLabelId(toolInput);
   if (forbiddenLabelId === undefined) return { allow: true };
   return denyWithReason(`Write policy denies ${toolName}: label id ${forbiddenLabelId} is not writable.`);
@@ -1220,6 +1199,8 @@ function isContentModuleOff(context) {
 function decideBufferTool(actionName, toolName, toolInput, context = {}) {
   const isBufferWrite = actionName === bufferDraftToolName || actionName === bufferDraftEditToolName || actionName === bufferDeleteToolName;
   if (isBufferWrite && isContentModuleOff(context)) return denyWithReason(`Write policy denies ${toolName}: Buffer writes need the content module.`);
+  const dreamBufferDenial = isBufferWrite ? denyDreamExternalWrite(toolName, context) : null;
+  if (dreamBufferDenial) return dreamBufferDenial;
   if (actionName === bufferDraftToolName) return decideBufferDraftCreate(toolName, toolInput, context);
   if (actionName === bufferDraftEditToolName) return decideBufferDraftEdit(toolName, toolInput, context);
   if (actionName === bufferDeleteToolName) return decideBufferDelete(toolName, toolInput, context);
@@ -2055,6 +2036,8 @@ function decideGogCalendarEventsReadWindow(toolName, flagValuesByName) {
 function decideGogCalendarAction(toolName, calendarActionName, targetWords, flagValuesByName, context) {
   if (gogCalendarEventListActions.has(calendarActionName)) return decideGogCalendarEventsReadWindow(toolName, flagValuesByName);
   if (gogCalendarReadActions.has(calendarActionName)) return { allow: true };
+  const dreamCalendarDenial = denyDreamExternalWrite(toolName, context);
+  if (dreamCalendarDenial) return dreamCalendarDenial;
   const expectedTargetCount = gogCalendarTargetCountsByAction.get(calendarActionName);
   if (targetWords.length !== expectedTargetCount) {
     return denyWithReason(
@@ -3071,8 +3054,11 @@ function decideBashCommand(toolName, toolInput, context) {
   if (!bufferKeyDecision.allow) return bufferKeyDecision;
   const posthogKeyDecision = decideCommandAvoidsPosthogKey(toolName, commandText);
   if (!posthogKeyDecision.allow) return posthogKeyDecision;
-  const walletDecision = decideWalletCommand({ toolName, expandedCommandText: expandAssignedVariablesOutsideQuoting(commandText).toLowerCase(), context });
+  const expandedLowerCommand = expandAssignedVariablesOutsideQuoting(commandText).toLowerCase();
+  const walletDecision = decideWalletCommand({ toolName, expandedCommandText: expandedLowerCommand, context });
   if (!walletDecision.allow) return walletDecision;
+  const profileDecision = decideProfileCommand(toolName, expandedLowerCommand, context);
+  if (!profileDecision.allow) return profileDecision;
   const privateDirectoryDecision = decideCommandAvoidsPrivateDirectories(toolName, commandText);
   if (!privateDirectoryDecision.allow) return privateDirectoryDecision;
   const commandNamesGog = doesCommandNameGog(commandText);
@@ -3132,9 +3118,11 @@ function denyMemoryViolations(toolName, violations) {
   return denyWithReason(`Write policy denies ${toolName}: ${violations.map(formatViolation).join('; ')}.`);
 }
 
-function decideResolvedMemoryFileWrite(toolName, fields, memoryWriteInspector, absoluteFilePath) {
+function decideResolvedMemoryFileWrite(toolName, fields, memoryWriteInspector, absoluteFilePath, context) {
   const memoryTarget = memoryWriteInspector.resolveTarget(absoluteFilePath);
   if (!memoryTarget.isMemoryPath) return { allow: true };
+  const dreamMemoryDenial = denyDreamMemoryFileWrite(toolName, context);
+  if (dreamMemoryDenial) return dreamMemoryDenial;
   const memoryFilePath = `memory/${memoryTarget.relativePath}`;
   if (memoryTarget.resolvesOutsideMemory) {
     return denyWithReason(`Write policy denies ${toolName}: ${memoryFilePath} resolves outside the memory directory through a symlink.`);
@@ -3190,7 +3178,7 @@ function decideFileWrite(toolName, toolInput, context) {
     return denyUncheckableFileWrite(toolName, filePath);
   }
   try {
-    return decideResolvedMemoryFileWrite(toolName, fields, memoryWriteInspector, absoluteFilePath);
+    return decideResolvedMemoryFileWrite(toolName, fields, memoryWriteInspector, absoluteFilePath, context);
   } catch {
     if (!isLexicalMemoryPath) return { allow: true };
     return denyUncheckableFileWrite(toolName, filePath);

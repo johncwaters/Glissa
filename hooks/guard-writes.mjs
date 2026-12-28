@@ -46,6 +46,7 @@ const bufferPostStateReaderEnvironmentVariable = 'GLISSA_BUFFER_POST_STATE_READE
 const defaultBufferPostStateReaderPath = fileURLToPath(new URL('./buffer-post-state.mjs', import.meta.url));
 const bufferPostStateReadTimeoutMs = 15_000;
 const runtimeSessionEnvironmentVariable = 'GLISSA_RUNTIME_SESSION';
+const dreamSessionEnvironmentVariable = 'GLISSA_DREAM_SESSION';
 
 function resolveBrowseDomainsFilePath(environment) {
   if (environment[browseDomainsFileEnvironmentVariable]) return environment[browseDomainsFileEnvironmentVariable];
@@ -392,9 +393,12 @@ async function run() {
     workingDirectory: payload.cwd,
     memoryWriteInspector: createMemoryWriteInspector(memoryDirectory),
     readStatedContactText: () => readStatedContactText(process.env),
+    isRuntimeSession: process.env[runtimeSessionEnvironmentVariable] === '1',
+    isDreamSession: process.env[dreamSessionEnvironmentVariable] === '1',
     isOperatorStartedTurn: () => readOperatorTurnOnce().startedByOperator,
     isTimerStartedTurn: () => readOperatorTurnOnce().isTimerStartedTurn,
     readTimerCommandName: () => readOperatorTurnOnce().timerCommandName,
+    isTranscriptUnreadable: () => readOperatorTurnOnce().isTranscriptUnreadable === true,
     readNewestOperatorMessageText: () => readOperatorTurnOnce().newestMessageText,
     readOperatorExchangeText: () => readOperatorTurnOnce().requestText,
     readLastReplyBeforeNewestMessageText: () => readOperatorTurnOnce().lastReplyBeforeNewestMessageText,
