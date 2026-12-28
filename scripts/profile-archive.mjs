@@ -13,6 +13,19 @@ const frontmatterBlockPattern = /^---\r?\n(?:[\s\S]*?\r?\n)?---(?:\r?\n|$)/
 const profileFieldPattern = /^- ([^:]+): (.*)$/
 const archivableProfileValueKinds = new Set(['fact', 'not-applicable'])
 const maxArchiveCollisionAttempts = 10_000
+const maxDreamArchiveBatchEntries = 15
+const dreamProtectedDomains = new Set(['money', 'contacts'])
+const dreamProtectedFieldPatterns = [
+  /^ignored mail senders$/i,
+  /\binvite mail\b/i,
+  /\b(?:trip|home|default|personal|work)\s+calendar\b/i,
+  /\bcalendar\s+(?:id|color|routing|rules?)\b/i,
+  /\btravel\s+color\b/i,
+  /\bnever\s+(?:surface|mention|ask|send)\b/i,
+  /\bignore(?:d)?\s+(?:senders?|domains?|threads?)\b/i,
+  /\bhome\s+time\s*zone\b/i,
+]
+const timeZoneFromFieldPrefixPattern = /^time zone from /i
 
 export class ProfileArchiveInputError extends Error {}
 
@@ -264,7 +277,38 @@ function assertRequestedFieldsArchivable(profileFileName, profileText, fieldName
   }
 }
 
-async function planDomainArchival({ profileDirectory, archiveDirectory, domain, fieldNames, today, findProfileGrammarViolations, parseProfileLine, parseProfileValue }) {
+function assertDreamArchiveInputAllowed(fieldsByDomain, contextFileNames, environment) {
+  if (environment?.GLISSA_DREAM_SESSION !== '1') return
+  let totalEntries = contextFileNames.length
+  for (const [domain, fieldNames] of fieldsByDomain) {
+    if (dreamProtectedDomains.has(domain)) {
+      throw new ProfileArchiveInputError(`Dream run may not archive protected profile domain: ${domain}`)
+    }
+    totalEntries += fieldNames.size
+    for (const fieldName of fieldNames) {
+      if (dreamProtectedFieldPatterns.some((pattern) => pattern.test(fieldName))) {
+        throw new ProfileArchiveInputError(`Dream run may not archive protected profile field in ${domain}.md: ${fieldName}`)
+      }
+    }
+  }
+  if (totalEntries > maxDreamArchiveBatchEntries) {
+    throw new ProfileArchiveInputError(`Dream run archive batch exceeds ${maxDreamArchiveBatchEntries} entries (${totalEntries})`)
+  }
+}
+
+function assertDreamRetainsActiveTimeZone(domain, fieldNames, retainedText, parseProfileLine, environment) {
+  if (environment?.GLISSA_DREAM_SESSION !== '1') return
+  if (![...fieldNames].some((fieldName) => timeZoneFromFieldPrefixPattern.test(fieldName))) return
+  const hasActiveStatedZone = readFrontmatter(retainedText).bodyText.split(/\r?\n/).some((line) => {
+    const parsedLine = parseProfileLine(line)
+    return Boolean(parsedLine && timeZoneFromFieldPrefixPattern.test(parsedLine.fieldName) && parsedLine.provenance === 'stated' && !parsedLine.untilDate)
+  })
+  if (!hasActiveStatedZone) {
+    throw new ProfileArchiveInputError(`Dream run cannot archive the last active stated Time zone from line in ${domain}.md`)
+  }
+}
+
+async function planDomainArchival({ profileDirectory, archiveDirectory, domain, fieldNames, today, environment, findProfileGrammarViolations, parseProfileLine, parseProfileValue }) {
   const profileFileName = `${domain}.md`
   const profileFilePath = resolve(profileDirectory, profileFileName)
   const archiveFilePath = resolve(archiveDirectory, profileFileName)
@@ -280,6 +324,7 @@ async function planDomainArchival({ profileDirectory, archiveDirectory, domain, 
     parseProfileValue,
     shouldArchiveField: ({ fieldName, profileValue }) => Boolean(profileValue && archivableProfileValueKinds.has(profileValue.kind) && fieldNames.has(fieldName)),
   })
+  assertDreamRetainsActiveTimeZone(domain, fieldNames, archived.text, parseProfileLine, environment)
   const existingArchiveText = await readRegularArchiveTextOrNull(archiveFilePath, `Archive file is not a regular file: ${profileFileName}`)
   const nextArchiveText = buildNextArchiveText(existingArchiveText, domain, today, archived.archivedLines)
   return { domain, profileFileName, retainedText: archived.text, archivedLines: archived.archivedLines, nextArchiveText, archivedFieldNames: archived.archivedFieldNames }
@@ -288,6 +333,7 @@ async function planDomainArchival({ profileDirectory, archiveDirectory, domain, 
 export async function archiveMemoryBatch({ profileDirectory, input, today, environment, findProfileGrammarViolations, parseProfileLine, parseProfileValue }) {
   if (typeof today !== 'string' || !isCalendarDate(today)) throw new ProfileArchiveInputError(`Invalid date: ${String(today)}`)
   const { fieldsByDomain, contextFileNames } = parseArchiveEntriesInput(input)
+  assertDreamArchiveInputAllowed(fieldsByDomain, contextFileNames, environment)
   const memoryDirectory = resolve(profileDirectory, '..')
   const archiveDirectory = resolve(memoryDirectory, 'archive')
   const contextDirectory = resolve(memoryDirectory, 'context')
@@ -311,7 +357,7 @@ export async function archiveMemoryBatch({ profileDirectory, input, today, envir
     })
     const domainPlans = []
     for (const [domain, fieldNames] of fieldsByDomain) {
-      domainPlans.push(await planDomainArchival({ profileDirectory, archiveDirectory, domain, fieldNames, today, findProfileGrammarViolations, parseProfileLine, parseProfileValue }))
+      domainPlans.push(await planDomainArchival({ profileDirectory, archiveDirectory, domain, fieldNames, today, environment, findProfileGrammarViolations, parseProfileLine, parseProfileValue }))
     }
     for (const contextFileName of contextFileNames) {
       await assertRegularFile(resolve(contextDirectory, contextFileName), `Unknown context file: ${contextFileName}`, `Context file is not a regular file: ${contextFileName}`)

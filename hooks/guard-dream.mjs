@@ -1,4 +1,8 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { dreamCommandName } from '../scripts/dispatch-modes.mjs';
+import { isLexicallyAndReallyInsideDirectory, isLexicallyInsideMemory } from '../scripts/memory-check.mjs';
 import { denyWithReason } from './guard-decision.mjs';
 
 const gmailReadOnlyTools = new Set(['get_draft', 'list_drafts', 'get_message', 'get_thread', 'search_threads', 'list_labels']);
@@ -6,6 +10,8 @@ const profileScriptPattern = /\bprofile\.mjs\b/;
 const profileExpirePattern = /\bexpire\b/;
 const profileForbiddenFlagPattern = /(?:^|\s)--(?:dir|today)(?:=|\s|$)/;
 const profileForbiddenEnvPattern = /\b(?:glissa_profile_dir|glissa_data_dir|glissa_runtime_session|glissa_dream_session)\s*=/;
+const dreamForbiddenScriptPattern = /\b(?:content|xpost|money|dispatch)\.mjs\b/;
+const dreamChatPathPattern = /(?:^|[\s/'"=])context\/chat(?:\/|$|[\s'"`;|&)])/;
 
 function readDreamFenceReason(context) {
   if (context.isDreamSession === true) return 'the overnight dream run';
@@ -14,6 +20,28 @@ function readDreamFenceReason(context) {
     return 'an unreadable session transcript (failing closed against an active dream run)';
   }
   return null;
+}
+
+function isRegularOrAbsentFile(filePath) {
+  try {
+    return fs.lstatSync(filePath).isFile();
+  } catch (error) {
+    return error?.code === 'ENOENT';
+  }
+}
+
+function isLexicallyInsideDirectory(directoryPath, targetPath) {
+  const relativePath = path.relative(path.resolve(directoryPath), path.resolve(targetPath));
+  return relativePath === '' || (!relativePath.startsWith('..') && !path.isAbsolute(relativePath));
+}
+
+function isAllowedDreamDataFile(resolvedPath, dataDirectory) {
+  const contextDirectory = path.resolve(dataDirectory, 'context');
+  const allowedContextFiles = [path.join(contextDirectory, 'situation.md'), path.join(contextDirectory, 'dream.md')];
+  if (allowedContextFiles.includes(resolvedPath)) {
+    return isRegularOrAbsentFile(resolvedPath) && isLexicallyAndReallyInsideDirectory(contextDirectory, resolvedPath);
+  }
+  return isLexicallyAndReallyInsideDirectory(path.resolve(dataDirectory, '.scratch'), resolvedPath);
 }
 
 export function denyDreamExternalWrite(toolName, context) {
@@ -27,16 +55,42 @@ export function denyDreamGmailWrite(actionName, toolName, context) {
   return denyDreamExternalWrite(toolName, context);
 }
 
-export function denyDreamMemoryFileWrite(toolName, context) {
+export function denyDreamFileWrite(toolName, absoluteFilePath, dataDirectory, memoryDirectory, context) {
+  const resolvedPath = path.resolve(absoluteFilePath);
+  const isMemoryTarget = isLexicallyInsideMemory(memoryDirectory, resolvedPath);
+  if (!isMemoryTarget) {
+    const isInsideDataDirectory = isLexicallyInsideDirectory(dataDirectory, resolvedPath);
+    if (isInsideDataDirectory && isAllowedDreamDataFile(resolvedPath, dataDirectory)) return null;
+    if (!isInsideDataDirectory && isLexicallyAndReallyInsideDirectory(os.tmpdir(), resolvedPath)) return null;
+  }
   const fenceReason = readDreamFenceReason(context);
   if (fenceReason === null) return null;
+  if (isMemoryTarget) {
+    return denyWithReason(
+      `Write policy denies ${toolName}: ${fenceReason} never writes memory/ directly; archive obsolete entries through node scripts/profile.mjs archive --stdin.`
+    );
+  }
   return denyWithReason(
-    `Write policy denies ${toolName}: ${fenceReason} never writes memory/ directly; archive obsolete entries through node scripts/profile.mjs archive --stdin.`
+    `Write policy denies ${toolName}: ${fenceReason} writes only context/situation.md, context/dream.md, and scratch files.`
   );
+}
+
+function decideDreamBashRestrictions(toolName, unquotedCommand, context) {
+  const fenceReason = readDreamFenceReason(context);
+  if (fenceReason === null) return { allow: true };
+  if (dreamForbiddenScriptPattern.test(unquotedCommand)) {
+    return denyWithReason(`Write policy denies ${toolName}: ${fenceReason} may not run content.mjs, xpost.mjs, money.mjs, or dispatch.mjs.`);
+  }
+  if (dreamChatPathPattern.test(unquotedCommand)) {
+    return denyWithReason(`Write policy denies ${toolName}: ${fenceReason} reads chat only through node scripts/chat-log.mjs recent --since 14d --direction in.`);
+  }
+  return { allow: true };
 }
 
 export function decideProfileCommand(toolName, expandedCommandText, context) {
   const unquotedCommand = expandedCommandText.replace(/["'\\]/g, '');
+  const dreamBashDecision = decideDreamBashRestrictions(toolName, unquotedCommand, context);
+  if (!dreamBashDecision.allow) return dreamBashDecision;
   if (!profileScriptPattern.test(unquotedCommand)) return { allow: true };
   if (context.isRuntimeSession !== true && readDreamFenceReason(context) === null) return { allow: true };
   if (profileExpirePattern.test(unquotedCommand)) {

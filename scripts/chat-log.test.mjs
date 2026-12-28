@@ -288,3 +288,37 @@ test('recent defaults to the full 30 day retention window', async () => {
   assert.match(recentResult.stdout, /inside retention/)
   assert.match(recentResult.stdout, /today/)
 })
+
+test('recent supports --direction and --max-bytes and enforces inbound-only bounded output and no prune under GLISSA_DREAM_SESSION=1', async () => {
+  const chatLogDirectory = createChatLogDirectory()
+  const now = Date.now()
+  withChatLogDirectory(chatLogDirectory, () => appendChatRecords([
+    inboundRecord(new Date(now - 3 * 60 * 60 * 1000).toISOString(), 'older inbound message', '1'),
+    { direction: 'out', kind: 'reply', ts: new Date(now - 2 * 60 * 60 * 1000).toISOString(), chat_id: '10', text: 'Checking balance is $42,198.50' },
+    inboundRecord(new Date(now - 60 * 60 * 1000).toISOString(), 'y'.repeat(1200), '2'),
+  ]))
+  const baseEnvironment = { ...process.env, GLISSA_CHAT_LOG_DIR: chatLogDirectory, GLISSA_PROFILE_DIR: profileDirectory }
+
+  const inboundOnly = await captureTestCommand(process.execPath, [chatLogScriptPath, 'recent', '--since', '14d', '--direction', 'in', '--max-bytes', '800', '--json'], { env: baseEnvironment })
+  assert.equal(inboundOnly.exitCode, 0)
+  assert.ok(Buffer.byteLength(inboundOnly.stdout) <= 801)
+  const inboundRecords = JSON.parse(inboundOnly.stdout)
+  assert.equal(inboundRecords.length, 1)
+  assert.equal(inboundRecords[0].direction, 'in')
+  assert.match(inboundRecords[0].text, /\[truncated\]$/)
+  assert.doesNotMatch(inboundOnly.stdout, /42,198\.50/)
+  assert.doesNotMatch(inboundOnly.stdout, /older inbound message/)
+
+  const dreamEnvironment = { ...baseEnvironment, GLISSA_DREAM_SESSION: '1' }
+  const dreamDefault = await captureTestCommand(process.execPath, [chatLogScriptPath, 'recent', '--since', '14d', '--json'], { env: dreamEnvironment })
+  assert.equal(dreamDefault.exitCode, 0)
+  assert.doesNotMatch(dreamDefault.stdout, /42,198\.50/)
+  assert.ok(JSON.parse(dreamDefault.stdout).every((record) => record.direction === 'in'))
+
+  const dreamOutbound = await captureTestCommand(process.execPath, [chatLogScriptPath, 'recent', '--direction', 'out', '--json'], { env: dreamEnvironment })
+  assert.equal(dreamOutbound.exitCode, 2)
+
+  const dreamPrune = await captureTestCommand(process.execPath, [chatLogScriptPath, 'prune', '--keep-days', '0'], { env: dreamEnvironment })
+  assert.equal(dreamPrune.exitCode, 2)
+  assert.ok(fs.readdirSync(chatLogDirectory).length > 0)
+})

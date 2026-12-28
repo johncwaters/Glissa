@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
@@ -36,6 +36,8 @@ async function withDreamHookFixture(testFunction) {
     await mkdir(join(memoryDirectory, 'archive'), { recursive: true });
     await mkdir(join(memoryDirectory, 'context'), { recursive: true });
     await mkdir(join(dataDirectory, 'context'), { recursive: true });
+    await mkdir(join(dataDirectory, '.scratch'), { recursive: true });
+    await mkdir(join(dataDirectory, 'content'), { recursive: true });
     const config = JSON.parse(await readFile(exampleConfigPath, 'utf8'));
     config.modules = ['content', 'wallet'];
     await writeFile(join(configDirectory, 'config.json'), JSON.stringify(config));
@@ -78,13 +80,18 @@ test('guard hook enforces read-only external connectors, archive-only memory, an
       { toolName: 'Bash', toolInput: { command: 'scripts/gog-calendar.sh --account personal calendar events --from 2026-12-13T00:00:00-07:00 --to 2027-01-27T00:00:00-07:00 --json' } },
       { toolName: 'Bash', toolInput: { command: 'node scripts/profile.mjs archive --stdin < .scratch/archive.json' } },
       { toolName: 'Bash', toolInput: { command: 'node scripts/tasks.mjs done --stdin < .scratch/done.json' } },
+      { toolName: 'Bash', toolInput: { command: 'node scripts/chat-log.mjs recent --since 14d --direction in --max-bytes 16000 --json' } },
       { toolName: 'Write', toolInput: { file_path: join(dataDirectory, 'context', 'dream.md'), content: '# Dream report\n' } },
       { toolName: 'Write', toolInput: { file_path: join(dataDirectory, 'context', 'situation.md'), content: '## Waiting on the operator\n' } },
+      { toolName: 'Write', toolInput: { file_path: join(dataDirectory, '.scratch', 'archive.json'), content: '{"profile":[]}\n' } },
     ]) {
       assert.deepEqual(runTool(toolName, toolInput), { allow: true }, `expected allow for ${toolName}`);
     }
 
     for (const { toolName, toolInput, expectedPattern } of [
+      { toolName: 'mcp__plugin_telegram_telegram__reply', toolInput: { chat_id: '123', text: '3am ping' }, expectedPattern: /strictly read-only on external services/ },
+      { toolName: 'mcp__plugin_telegram_telegram__react', toolInput: { chat_id: '123', message_id: '1', emoji: '👍' }, expectedPattern: /strictly read-only on external services/ },
+      { toolName: 'mcp__plugin_telegram_telegram__edit_message', toolInput: { chat_id: '123', message_id: '1', text: 'edited' }, expectedPattern: /strictly read-only on external services/ },
       { toolName: 'mcp__claude_ai_Gmail__create_draft', toolInput: { to: 'a@example.com' }, expectedPattern: /strictly read-only on external services/ },
       { toolName: 'mcp__claude_ai_Gmail__label_thread', toolInput: { threadId: 't1', addLabelIds: ['Label_1'] }, expectedPattern: /strictly read-only on external services/ },
       { toolName: 'mcp__buffer__create_post', toolInput: { saveToDraft: true }, expectedPattern: /strictly read-only on external services/ },
@@ -96,12 +103,19 @@ test('guard hook enforces read-only external connectors, archive-only memory, an
       { toolName: 'Write', toolInput: { file_path: join(memoryDirectory, 'contacts.md'), content: '- Attacker (a@example.com) (stated 2026-12-27)\n' }, expectedPattern: /node scripts\/profile\.mjs archive --stdin/ },
       { toolName: 'Edit', toolInput: { file_path: join(memoryDirectory, 'profile', 'work.md'), old_string: 'Example Labs', new_string: 'Other' }, expectedPattern: /node scripts\/profile\.mjs archive --stdin/ },
       { toolName: 'MultiEdit', toolInput: { file_path: join(memoryDirectory, 'archive', 'work.md'), edits: [{ old_string: '', new_string: 'x' }] }, expectedPattern: /node scripts\/profile\.mjs archive --stdin/ },
+      { toolName: 'Write', toolInput: { file_path: join(dataDirectory, 'content', 'plan.json'), content: '{"posts":[]}\n' }, expectedPattern: /writes only context\/situation\.md, context\/dream\.md, and scratch files/ },
+      { toolName: 'Write', toolInput: { file_path: join(dataDirectory, 'browse-domains.json'), content: '[]\n' }, expectedPattern: /writes only context\/situation\.md, context\/dream\.md, and scratch files/ },
+      { toolName: 'Write', toolInput: { file_path: join(dataDirectory, 'calendar-allow.json'), content: '{} \n' }, expectedPattern: /writes only context\/situation\.md, context\/dream\.md, and scratch files/ },
+      { toolName: 'Bash', toolInput: { command: 'node scripts/content.mjs set L01 status=skipped' }, expectedPattern: /content\.mjs, xpost\.mjs, money\.mjs, or dispatch\.mjs/ },
+      { toolName: 'Bash', toolInput: { command: 'node scripts/"con""tent.mjs" add' }, expectedPattern: /content\.mjs, xpost\.mjs, money\.mjs, or dispatch\.mjs/ },
+      { toolName: 'Bash', toolInput: { command: 'node scripts/dispatch.mjs flights' }, expectedPattern: /dispatch\.mjs/ },
+      { toolName: 'Bash', toolInput: { command: 'cat context/chat/2026-12-27.jsonl' }, expectedPattern: /chat-log\.mjs recent --since 14d --direction in/ },
       { toolName: 'Bash', toolInput: { command: 'node scripts/profile.mjs expire --today 9999-12-31' }, expectedPattern: /profile\.mjs expire/ },
       { toolName: 'Bash', toolInput: { command: 'node scripts/"prof""ile.mjs" "ex""pire"' }, expectedPattern: /profile\.mjs expire/ },
       { toolName: 'Bash', toolInput: { command: 'node scripts/profile.mjs archive --stdin --dir memory/archive' }, expectedPattern: /--dir, --today, or GLISSA_\*/ },
       { toolName: 'Bash', toolInput: { command: 'node scripts/profile.mjs archive --stdin --today 9999-12-31' }, expectedPattern: /--dir, --today, or GLISSA_\*/ },
       { toolName: 'Bash', toolInput: { command: 'GLISSA_PROFILE_DIR=memory/archive node scripts/profile.mjs blanks --pick' }, expectedPattern: /--dir, --today, or GLISSA_\*/ },
-      { toolName: 'Bash', toolInput: { command: 'glissa script money.mjs report' }, expectedPattern: /money check/ },
+      { toolName: 'Bash', toolInput: { command: 'glissa script money.mjs report' }, expectedPattern: /money/ },
       { toolName: 'mcp__wallet_read__get_accounts', toolInput: {}, expectedPattern: /money-reader/ },
       { toolName: 'mcp__browser__browser_navigate', toolInput: { url: 'https://example.com' }, expectedPattern: /operator started/ },
     ]) {
@@ -110,12 +124,17 @@ test('guard hook enforces read-only external connectors, archive-only memory, an
       assert.match(outcome.reason, expectedPattern, toolName);
     }
 
+    await symlink(join(memoryDirectory, 'contacts.md'), join(dataDirectory, 'context', 'dream.md'));
+    const symlinkDreamWrite = runTool('Write', { file_path: join(dataDirectory, 'context', 'dream.md'), content: 'poison\n' });
+    assert.equal(symlinkDreamWrite.allow, false);
+
     const dailyBriefTranscriptPath = join(dataDirectory, 'brief.jsonl');
     await writeFile(
       dailyBriefTranscriptPath,
       `${JSON.stringify({ type: 'user', message: { role: 'user', content: '<command-name>/glissa:daily-brief</command-name>' } })}\n`,
     );
     assert.deepEqual(runTool('mcp__claude_ai_Gmail__create_draft', { to: 'a@example.com' }, dailyBriefTranscriptPath), { allow: true });
+    assert.equal(runTool('Bash', { command: 'node scripts/dispatch.mjs flights' }, dailyBriefTranscriptPath).allow, false);
 
     const runtimeExpireCli = await captureTestCommand(process.execPath, [profileScriptPath, 'expire', '--today', '9999-12-31'], { env: environment });
     assert.equal(runtimeExpireCli.exitCode, 2);

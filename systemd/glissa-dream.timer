@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily overnight memory and task reconciliation
+
+[Timer]
+OnCalendar=*-*-* 03:25:00
+Unit=glissa-dispatch@dream.service
+
+[Install]
+WantedBy=timers.target

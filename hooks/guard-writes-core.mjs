@@ -6,7 +6,7 @@ import { formatViolation, isLexicallyAndReallyInsideDirectory, isLexicallyInside
 import { isPlainObject } from '../lib/object-fields.mjs';
 import { trailingProvenanceStampPattern } from '../scripts/profile.mjs';
 import { asFieldMap, decideOperatorStartedTurn, deny, denyWithReason, unreadablePayloadReason } from './guard-decision.mjs';
-import { decideProfileCommand, denyDreamExternalWrite, denyDreamGmailWrite, denyDreamMemoryFileWrite } from './guard-dream.mjs';
+import { decideProfileCommand, denyDreamExternalWrite, denyDreamFileWrite, denyDreamGmailWrite } from './guard-dream.mjs';
 import { decideWalletCommand, decideWalletReadTool } from './guard-wallet.mjs';
 
 const mcpToolPrefix = 'mcp__';
@@ -291,7 +291,7 @@ const wrapperCommandBasenames = new Set([
   'unbuffer',
   'setarch'
 ]);
-const guardedScriptBasenames = ['gog-mcp.sh', 'setup-mail-watch.sh', 'buffer-mcp.sh', 'posthog-mcp.sh', 'setup-posthog.sh', 'wallet-mcp.sh', 'setup-wallet.sh'];
+const guardedScriptBasenames = ['gog-mcp.sh', 'setup-mail-watch.sh', 'buffer-mcp.sh', 'posthog-mcp.sh', 'setup-posthog.sh', 'wallet-mcp.sh', 'setup-wallet.sh', 'dispatch.mjs'];
 const guardedScriptDenyReasonByBasename = {
   'buffer-mcp.sh': 'bridges the Buffer key, which can publish, and never runs from a session',
   'posthog-mcp.sh': 'bridges the PostHog key and never runs from a session',
@@ -861,13 +861,13 @@ function decideAllowedTool(allowedTools, actionName, toolName) {
 const telegramReplyActionName = 'reply';
 
 function decideTelegramChannel(actionName, toolName, toolInput, context) {
+  const dreamTelegramDenial = denyDreamExternalWrite(toolName, context);
+  if (dreamTelegramDenial) return dreamTelegramDenial;
   if (actionName !== telegramReplyActionName) return { allow: true };
   const repliedMessageId = asFieldMap(toolInput).reply_to;
   if (repliedMessageId === undefined || repliedMessageId === null) return { allow: true };
   if (context.isTimerStartedTurn?.() !== true) return { allow: true };
-  return denyWithReason(
-    `Write policy denies ${toolName} with reply_to: a turn a timer started never threads its message onto an operator message, so send it without reply_to.`
-  );
+  return denyWithReason(`Write policy denies ${toolName} with reply_to: a turn a timer started never threads its message onto an operator message, so send it without reply_to.`);
 }
 
 function isCalendarWindowBound(boundValue) {
@@ -3118,11 +3118,9 @@ function denyMemoryViolations(toolName, violations) {
   return denyWithReason(`Write policy denies ${toolName}: ${violations.map(formatViolation).join('; ')}.`);
 }
 
-function decideResolvedMemoryFileWrite(toolName, fields, memoryWriteInspector, absoluteFilePath, context) {
+function decideResolvedMemoryFileWrite(toolName, fields, memoryWriteInspector, absoluteFilePath) {
   const memoryTarget = memoryWriteInspector.resolveTarget(absoluteFilePath);
   if (!memoryTarget.isMemoryPath) return { allow: true };
-  const dreamMemoryDenial = denyDreamMemoryFileWrite(toolName, context);
-  if (dreamMemoryDenial) return dreamMemoryDenial;
   const memoryFilePath = `memory/${memoryTarget.relativePath}`;
   if (memoryTarget.resolvesOutsideMemory) {
     return denyWithReason(`Write policy denies ${toolName}: ${memoryFilePath} resolves outside the memory directory through a symlink.`);
@@ -3172,13 +3170,15 @@ function decideFileWrite(toolName, toolInput, context) {
   const absoluteFilePath = path.resolve(toolWorkingDirectory, filePath);
   const writableDirectoryDecision = decideFileWriteStaysInWritableDirectories(toolName, absoluteFilePath, context);
   if (!writableDirectoryDecision.allow) return writableDirectoryDecision;
+  const dreamFileWriteDenial = denyDreamFileWrite(toolName, absoluteFilePath, dataDirectory, memoryDirectory, context);
+  if (dreamFileWriteDenial) return dreamFileWriteDenial;
   const isLexicalMemoryPath = isLexicallyInsideMemory(memoryDirectory, absoluteFilePath);
   if (!hasMemoryWriteInspector(memoryWriteInspector)) {
     if (!isLexicalMemoryPath) return { allow: true };
     return denyUncheckableFileWrite(toolName, filePath);
   }
   try {
-    return decideResolvedMemoryFileWrite(toolName, fields, memoryWriteInspector, absoluteFilePath, context);
+    return decideResolvedMemoryFileWrite(toolName, fields, memoryWriteInspector, absoluteFilePath);
   } catch {
     if (!isLexicalMemoryPath) return { allow: true };
     return denyUncheckableFileWrite(toolName, filePath);

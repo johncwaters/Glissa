@@ -12,6 +12,8 @@ const recallHeader = 'Recent Telegram chat recorded before this session started.
 const millisecondsPerHour = 60 * 60 * 1000
 const millisecondsPerDay = 24 * millisecondsPerHour
 const chatLogRetentionDays = 30
+const dreamDefaultMaxJsonBytes = 16_000
+const validChatDirections = new Set(['in', 'out'])
 const maxRecallBodyBytes = 600
 const truncatedBodyMarker = ' [truncated]'
 const recallContinuationIndent = '    '
@@ -252,31 +254,46 @@ function readOptionValue(argumentsList, optionIndex, optionName) {
   return optionValue
 }
 
-function parseRecentArguments(argumentsList) {
-  let sinceText = `${chatLogRetentionDays}d`
-  let limit = Number.POSITIVE_INFINITY
-  let shouldPrintJson = false
-  for (let argumentIndex = 0; argumentIndex < argumentsList.length; argumentIndex += 1) {
-    const argument = argumentsList[argumentIndex]
-    if (argument === '--json') {
-      shouldPrintJson = true
-      continue
-    }
-    if (argument === '--since') {
-      sinceText = readOptionValue(argumentsList, argumentIndex, '--since')
-      argumentIndex += 1
-      continue
-    }
-    if (argument === '--limit') {
-      const limitText = readOptionValue(argumentsList, argumentIndex, '--limit')
-      limit = Number(limitText)
-      if (!/^\d+$/.test(limitText) || limit < 1) throw new Error('Invalid --limit value')
-      argumentIndex += 1
-      continue
-    }
-    throw new Error(`Unknown recent option: ${argument}`)
+function parsePositiveIntegerOption(valueText, optionName) {
+  const parsedNumber = Number(valueText)
+  if (!/^\d+$/.test(valueText) || parsedNumber < 1) throw new Error(`Invalid ${optionName} value`)
+  return parsedNumber
+}
+
+function applyRecentOption(parsed, argumentsList, cursor) {
+  const argument = argumentsList[cursor]
+  if (argument === '--json') {
+    parsed.shouldPrintJson = true
+    return 1
   }
-  return { since: parseSinceArgument(sinceText), limit, shouldPrintJson }
+  if (argument === '--since') {
+    parsed.sinceText = readOptionValue(argumentsList, cursor, '--since')
+    return 2
+  }
+  if (argument === '--limit') {
+    parsed.limit = parsePositiveIntegerOption(readOptionValue(argumentsList, cursor, '--limit'), '--limit')
+    return 2
+  }
+  if (argument === '--direction') {
+    const directionValue = readOptionValue(argumentsList, cursor, '--direction')
+    if (!validChatDirections.has(directionValue)) throw new Error('Invalid --direction value')
+    parsed.direction = directionValue
+    return 2
+  }
+  if (argument === '--max-bytes') {
+    parsed.maxBytes = parsePositiveIntegerOption(readOptionValue(argumentsList, cursor, '--max-bytes'), '--max-bytes')
+    return 2
+  }
+  throw new Error(`Unknown recent option: ${argument}`)
+}
+
+function parseRecentArguments(argumentsList) {
+  const parsed = { sinceText: `${chatLogRetentionDays}d`, limit: Number.POSITIVE_INFINITY, direction: null, maxBytes: Number.POSITIVE_INFINITY, shouldPrintJson: false }
+  let cursor = 0
+  while (cursor < argumentsList.length) {
+    cursor += applyRecentOption(parsed, argumentsList, cursor)
+  }
+  return { since: parseSinceArgument(parsed.sinceText), limit: parsed.limit, direction: parsed.direction, maxBytes: parsed.maxBytes, shouldPrintJson: parsed.shouldPrintJson }
 }
 
 function parsePruneArguments(argumentsList) {
@@ -285,15 +302,38 @@ function parsePruneArguments(argumentsList) {
   return Number(argumentsList[1])
 }
 
-function writeRecentRecords(argumentsList, { profileDirectory = getProfileDirectory() } = {}) {
-  const { since, limit, shouldPrintJson } = parseRecentArguments(argumentsList)
-  const recentChatRecords = readChatRecords({ since, limit })
+function serializeBoundedJsonRecords(records, maxBytes) {
+  if (maxBytes === Number.POSITIVE_INFINITY) return JSON.stringify(records)
+  const keptRecords = []
+  let totalBytes = 2
+  for (let recordIndex = records.length - 1; recordIndex >= 0; recordIndex -= 1) {
+    const record = records[recordIndex]
+    const boundedRecord = typeof record.text === 'string' ? { ...record, text: truncateRecallBody(record.text) } : record
+    const serializedItem = JSON.stringify(boundedRecord)
+    const itemBytes = Buffer.byteLength(serializedItem) + (keptRecords.length > 0 ? 1 : 0)
+    if (totalBytes + itemBytes > maxBytes) break
+    keptRecords.push(serializedItem)
+    totalBytes += itemBytes
+  }
+  keptRecords.reverse()
+  return `[${keptRecords.join(',')}]`
+}
+
+function writeRecentRecords(argumentsList, { profileDirectory = getProfileDirectory(), environment = process.env } = {}) {
+  const { since, limit, direction, maxBytes, shouldPrintJson } = parseRecentArguments(argumentsList)
+  const isDreamSession = environment.GLISSA_DREAM_SESSION === '1'
+  if (isDreamSession && direction === 'out') throw new Error('chat-log.mjs recent --direction out is disabled during dream runs')
+  const effectiveDirection = isDreamSession ? 'in' : direction
+  const effectiveMaxBytes = isDreamSession ? Math.min(maxBytes, dreamDefaultMaxJsonBytes) : maxBytes
+  let recentChatRecords = readChatRecords({ since })
+  if (effectiveDirection !== null) recentChatRecords = recentChatRecords.filter((record) => record.direction === effectiveDirection)
+  if (limit !== Number.POSITIVE_INFINITY) recentChatRecords = limit === 0 ? [] : recentChatRecords.slice(-limit)
   if (shouldPrintJson) {
-    process.stdout.write(`${JSON.stringify(recentChatRecords)}\n`)
+    process.stdout.write(`${serializeBoundedJsonRecords(recentChatRecords, effectiveMaxBytes)}\n`)
     return
   }
   if (recentChatRecords.length === 0) return
-  const formattedLines = formatRecall(recentChatRecords, { profileDirectory }).split('\n').slice(1).join('\n')
+  const formattedLines = formatRecall(recentChatRecords, { profileDirectory, maxBytes: effectiveMaxBytes }).split('\n').slice(1).join('\n')
   process.stdout.write(`${formattedLines}\n`)
 }
 
@@ -309,10 +349,11 @@ function runChatLogCommand() {
       return
     }
     if (command === 'prune') {
+      if (process.env.GLISSA_DREAM_SESSION === '1') throw new Error('chat-log.mjs prune is disabled during dream runs')
       pruneChatLog({ keepDays: parsePruneArguments(argumentsList) })
       return
     }
-    throw new Error('Usage: chat-log.mjs recent [--since <ISO|24h|7d>, default 30d] [--limit N] [--json] | prune [--keep-days 30]')
+    throw new Error('Usage: chat-log.mjs recent [--since <ISO|24h|7d>, default 30d] [--limit N] [--direction in|out] [--max-bytes N] [--json] | prune [--keep-days 30]')
   } catch (error) {
     process.stderr.write(`${getErrorMessage(error)}\n`)
     process.exitCode = 2

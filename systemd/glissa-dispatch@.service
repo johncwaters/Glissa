@@ -1,6 +1,6 @@
 [Unit]
 Description=Dispatch %i work to Glissa service
-After=glissa.service
+After=glissa.service glissa-housekeep.service
 OnFailure=glissa-alert@%i.service
 
 [Service]

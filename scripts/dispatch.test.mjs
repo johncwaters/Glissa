@@ -111,7 +111,7 @@ test('a watch tick runs the separate mail run only for new mail or a task closed
     const travelCommandPath = join(temporaryDirectory, 'travel.sh')
     const claudeCommandPath = join(temporaryDirectory, 'claude.sh')
     const claudeRunsPath = join(temporaryDirectory, 'claude-runs.log')
-    await writeFile(claudeCommandPath, `#!/bin/sh\necho "$GLISSA_RUNTIME_SESSION $CLAUDE_CODE_DISABLE_AUTO_MEMORY $*" >> ${claudeRunsPath}\necho '{"is_error":false,"num_turns":3,"total_cost_usd":0.01,"result":"ok"}'\n`, { mode: 0o755 })
+    await writeFile(claudeCommandPath, `#!/bin/sh\necho "$GLISSA_RUNTIME_SESSION $CLAUDE_CODE_DISABLE_AUTO_MEMORY \${GLISSA_DREAM_SESSION:-unset} \${GLISSA_RUNTIME_DIR:-unset} \${XDG_RUNTIME_DIR:-unset} $*" >> ${claudeRunsPath}\necho '{"is_error":false,"num_turns":3,"total_cost_usd":0.01,"result":"ok"}'\n`, { mode: 0o755 })
     const countClaudeRuns = async () => (await readFile(claudeRunsPath, 'utf8').catch(() => '')).split('\n').filter(Boolean).length
     const taskFilePath = join(temporaryDirectory, 'tasks.json')
     const situationFilePath = join(temporaryDirectory, 'context', 'situation.md')
@@ -175,7 +175,7 @@ test('a watch tick runs the separate mail run only for new mail or a task closed
       assert.equal((await dispatchWatch()).exitCode, 0)
       assert.equal(await countClaudeRuns(), 1)
       const [separateRunArguments] = (await readFile(claudeRunsPath, 'utf8')).split('\n')
-      assert.match(separateRunArguments, /^1 1 -p \/glissa:mail-watch .*--model sonnet .*--strict-mcp-config /)
+      assert.match(separateRunArguments, /^1 1 unset unset unset -p \/glissa:mail-watch .*--model sonnet .*--strict-mcp-config /)
       assert.equal(Object.hasOwn(JSON.parse(await readFile(join(temporaryDirectory, 'launch', 'watch-settings.json'), 'utf8')), 'enabledPlugins'), false)
       assert.deepEqual(Object.keys(JSON.parse(await readFile(join(temporaryDirectory, 'launch', 'watch-mcp.json'), 'utf8')).mcpServers), ['gog_personal', 'gog_side_project'])
       assert.equal(connectionCount, 0)

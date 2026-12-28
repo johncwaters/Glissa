@@ -348,3 +348,49 @@ test('archive refuses confused-deputy archive or non-profile directories, runtim
     assert.match(await readFile(join(profileDirectory, 'work.md'), 'utf8'), /^updated: 2026-12-27$/m)
   })
 })
+
+test('dream sessions cannot archive protected domains, protected fields, the last active time zone, or more than 15 entries per batch', async () => {
+  await withMemoryFixture(async ({ memoryDirectory, profileDirectory }) => {
+    const dataDirectory = join(memoryDirectory, '..')
+    const dreamEnvironment = { ...process.env, GLISSA_DATA_DIR: dataDirectory, GLISSA_RUNTIME_SESSION: '1', GLISSA_DREAM_SESSION: '1' }
+    await writeFile(join(profileDirectory, 'money.md'), profileFile({ name: 'money', sections: '## Rules\n- Budget cap: 5000 (stated 2026-01-01)' }))
+    await writeFile(join(profileDirectory, 'briefs.md'), profileFile({ name: 'briefs', sections: '## Filters\n- Ignored mail senders: promo.example (stated 2026-01-01)\n- Partner invite mail: partner@example.com (stated 2026-01-01)\n- Never surface loyalty alerts: true (stated 2026-01-01)' }))
+    await writeFile(join(profileDirectory, 'travel.md'), profileFile({ name: 'travel', updated: '2026-10-01', sections: '## Rules\n- Trip calendar: trips@example.com (stated 2026-01-01)\n- Time zone from 2026-01-01: America/Chicago (stated 2026-01-01)\n- Time zone from 2026-10-01: America/Denver (stated 2026-10-01)' }))
+    await writeFile(join(profileDirectory, 'notes.md'), profileFile({
+      name: 'notes',
+      sections: `## Items\n${Array.from({ length: 16 }, (_, index) => `- Item ${index + 1}: old (stated 2026-01-01)`).join('\n')}`,
+    }))
+
+    const runDreamArchive = async (payload) => {
+      const errorLines = []
+      const exitCode = await runProfileCommand(['archive', '--stdin'], {
+        environment: dreamEnvironment,
+        readStandardInput: async () => JSON.stringify(payload),
+        writeOutput: () => {},
+        writeError: (line) => errorLines.push(String(line)),
+      })
+      return { exitCode, errorText: errorLines.join('\n') }
+    }
+
+    for (const [blockedPayload, expectedReason] of [
+      [{ profile: [{ domain: 'money', field: 'Budget cap' }] }, /protected profile domain: money/],
+      [{ profile: [{ domain: 'briefs', field: 'Ignored mail senders' }] }, /protected profile field/],
+      [{ profile: [{ domain: 'briefs', field: 'Partner invite mail' }] }, /protected profile field/],
+      [{ profile: [{ domain: 'briefs', field: 'Never surface loyalty alerts' }] }, /protected profile field/],
+      [{ profile: [{ domain: 'travel', field: 'Trip calendar' }] }, /protected profile field/],
+      [{ profile: [{ domain: 'travel', field: 'Time zone from 2026-01-01' }, { domain: 'travel', field: 'Time zone from 2026-10-01' }] }, /last active stated Time zone from/],
+      [{ profile: Array.from({ length: 16 }, (_, index) => ({ domain: 'notes', field: `Item ${index + 1}` })) }, /exceeds 15 entries/],
+    ]) {
+      const outcome = await runDreamArchive(blockedPayload)
+      assert.equal(outcome.exitCode, addUsageExitCode)
+      assert.match(outcome.errorText, expectedReason)
+    }
+
+    const allowedZoneOutcome = await runDreamArchive({ profile: [{ domain: 'travel', field: 'Time zone from 2026-01-01' }] })
+    assert.equal(allowedZoneOutcome.exitCode, 0, allowedZoneOutcome.errorText)
+    assert.match(await readFile(join(profileDirectory, 'travel.md'), 'utf8'), /Time zone from 2026-10-01: America\/Denver/)
+    const lastZoneOutcome = await runDreamArchive({ profile: [{ domain: 'travel', field: 'Time zone from 2026-10-01' }] })
+    assert.equal(lastZoneOutcome.exitCode, addUsageExitCode)
+    assert.match(lastZoneOutcome.errorText, /last active stated Time zone from/)
+  })
+})

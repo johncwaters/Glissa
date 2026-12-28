@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline'
 import { createConnection, createServer } from 'node:net'
 import { resolveGlissaConfigDirectory, resolveGlissaDataDirectory, resolveGlissaStateDirectory, resolveRepositoryPath } from '../lib/glissa-paths.mjs'
 import { isMainModule, runCommandLine } from './command-line.mjs'
-import { promptsByMode } from './dispatch-modes.mjs'
+import { dreamCommandName, promptsByMode } from './dispatch-modes.mjs'
 import { readJsonFile, writeJsonFileAtomically, writePrivateFileAtomically } from '../lib/json-file.mjs'
 import { logEvent } from './log.mjs'
 import { isHoldActive, readSavedHold } from '../lib/serve-hold.mjs'
@@ -660,7 +660,7 @@ async function runServe(commandArguments, { environment = process.env } = {}) {
 
   function acceptDispatchToken(mode) {
     if (!isAcceptingWork()) return `${rejectedDispatchAnswerPrefix}stopping`
-    if (!Object.hasOwn(promptsByMode, mode)) {
+    if (!Object.hasOwn(promptsByMode, mode) || mode === dreamCommandName) {
       logEvent('serve', 'dispatch_rejected', { reason: 'unknown mode' })
       return `${rejectedDispatchAnswerPrefix}unknown mode`
     }
