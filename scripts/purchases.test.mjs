@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import { createConfigDirectoryWithHomeTimeZone, createTemporaryDirectoryRemovedAfterTest, withTemporaryDirectory } from './fixture-test-helpers.mjs'
 import { isMoneyMessageDue, runMoneyCommand } from './money.mjs'
+import { addOrderMails, createEmptyOrderMail, readOrderMails } from './order-mail.mjs'
 
 process.env.GLISSA_CONFIG_DIR = createConfigDirectoryWithHomeTimeZone('America/Denver', ['personal', 'home'])
 process.env.GLISSA_LOG_FILE = join(createTemporaryDirectoryRemovedAfterTest('glissa-purchases-log-'), 'glissa.jsonl')
@@ -140,7 +141,7 @@ test('staples are forecast from order mail in two mailboxes, without refunds, ad
 })
 
 test('a mail failure keeps the Wallet read and leaves the unread stretch for the next run', async () => {
-  await withPurchases(async ({ environment, run }) => {
+  await withPurchases(async ({ environment, stateDirectory, run }) => {
     const workingMailCommand = environment.GLISSA_MAIL_SEARCH_COMMAND
     environment.GLISSA_MAIL_SEARCH_COMMAND = '/bin/false'
     assert.match(await run(['sync']), /Read 0 accounts/)
@@ -148,6 +149,57 @@ test('a mail failure keeps the Wallet read and leaves the unread stretch for the
     environment.GLISSA_MAIL_SEARCH_COMMAND = workingMailCommand
     await run(['sync'])
     assert.match(await run(['report']), /order mail read through: personal 2025-11-30/)
+
+    const flakyMailCommandPath = join(stateDirectory, 'flaky-mail.cjs')
+    const countPath = join(stateDirectory, 'flaky-counts.json')
+    const twoOrders = [
+      { ...createTargetOrder('2026-11-12', '912000000000102', [{ name: towels, quantity: 1, price: '12' }]), id: 'rl-2' },
+      { ...createTargetOrder('2026-11-10', '912000000000101', [{ name: towels, quantity: 1, price: '12' }]), id: 'rl-1' },
+    ]
+    await writeFile(join(stateDirectory, 'flaky-mails.json'), JSON.stringify(twoOrders))
+    await writeFile(countPath, JSON.stringify({}))
+    const flakyScript = `#!${process.execPath}
+const fs = require('node:fs')
+const path = require('node:path')
+const args = process.argv.slice(2)
+const dir = path.dirname(process.argv[1])
+const flakyMails = JSON.parse(fs.readFileSync(path.join(dir, 'flaky-mails.json'), 'utf8'))
+const countsPath = path.join(dir, 'flaky-counts.json')
+const counts = JSON.parse(fs.readFileSync(countsPath, 'utf8'))
+const command = args[args.indexOf('gmail') + 1]
+const key = command === 'get' ? 'get:' + args[args.indexOf('get') + 1] : 'search'
+counts[key] = (counts[key] || 0) + 1
+fs.writeFileSync(countsPath, JSON.stringify(counts))
+if (key === 'get:rl-1' && counts[key] === 1) {
+  process.stderr.write('Google API error (403 rateLimitExceeded): Quota exceeded\\n')
+  process.exit(1)
+}
+if (key === 'get:rl-2') {
+  process.stderr.write('Google API error (403 rateLimitExceeded): Quota exceeded\\n')
+  process.exit(1)
+}
+if (command === 'messages') {
+  const found = flakyMails.map(({ id, subject, at }) => ({ id, subject, internalDateIso: new Date(at).toISOString() }))
+  process.stdout.write(JSON.stringify({ messages: found }))
+  process.exit(0)
+}
+const mail = flakyMails.find((entry) => entry.id === args[args.indexOf('get') + 1])
+process.stdout.write(JSON.stringify({ message: { payload: { headers: [{ name: 'Authentication-Results', value: mail.authentication }, { name: 'Message-Id', value: '<' + mail.id + '@target.com>' }], mimeType: 'text/html', body: { data: Buffer.from(mail.html).toString('base64url') } } } }))
+`
+    await writeFile(flakyMailCommandPath, flakyScript, { mode: 0o755 })
+    const rateLimitEnv = { ...environment, GLISSA_CONFIG_DIR: createConfigDirectoryWithHomeTimeZone('America/Denver', ['personal']), GLISSA_MAIL_SEARCH_COMMAND: flakyMailCommandPath }
+    const initialLedger = { ...createEmptyOrderMail(), mailboxes: { personal: { readThrough: '2026-11-01', hasFailed: false } } }
+    const firstRead = await readOrderMails({ environment: rateLimitEnv, ledger: initialLedger, today: '2026-12-22', timeZone: 'America/Denver', retryBackoffMs: [0, 0] })
+    assert.equal(firstRead.mailboxes.personal.hasFailed, true)
+    assert.equal(firstRead.mailboxes.personal.readThrough, '2026-11-01')
+    assert.deepEqual(firstRead.orderMails.map((mail) => mail.mailId), ['rl-1'])
+    const updatedLedger = addOrderMails(initialLedger, firstRead)
+    const countsAfterFirst = JSON.parse(await readFile(countPath, 'utf8'))
+    assert.equal(countsAfterFirst['get:rl-1'], 2)
+    assert.equal(countsAfterFirst['get:rl-2'], 3)
+    await readOrderMails({ environment: rateLimitEnv, ledger: updatedLedger, today: '2026-12-22', timeZone: 'America/Denver', retryBackoffMs: [0] })
+    const countsAfterSecond = JSON.parse(await readFile(countPath, 'utf8'))
+    assert.equal(countsAfterSecond['get:rl-1'], 2)
   })
 })
 

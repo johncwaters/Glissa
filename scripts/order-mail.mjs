@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
+import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { addDays, countDaysBetween, isCalendarDate } from '../lib/calendar-date.mjs'
 import { resolveGlissaConfigFilePath, resolveRepositoryPath } from '../lib/glissa-paths.mjs'
@@ -19,6 +20,8 @@ const maxMailsPerRead = 50
 const maxItemNameLength = 200
 const mailCommandTimeoutMs = 60_000
 const maxMailBytes = 32 * 1024 * 1024
+const rateLimitErrorPattern = /rateLimitExceeded|\b429\b/i
+const rateLimitBackoffMs = [2_000, 5_000]
 const gmailReceiverName = 'mx.google.com'
 const senderWrittenQuotePattern = /"(?:\\.|[^"\\])*"/g
 const orderMailQuery = 'from:(target.com OR chewy.com OR albertsons.com) (subject:(order OR autoship OR refund) OR subject:"your receipt from")'
@@ -269,18 +272,30 @@ function parseAlbertsonsReceipt({ mailId, messageId, mailDay, store, mailLines }
   }
 }
 
-async function runMailCommand({ accountAlias, commandName, mailArguments, environment }) {
-  const mailCommand = environment.GLISSA_MAIL_SEARCH_COMMAND || resolveRepositoryPath('scripts', 'gog-calendar.sh')
-  const { stdout } = await executeFile(mailCommand, [
-    '--account', accountAlias, '--readonly', '--enable-commands-exact', commandName, '--no-input', '--json', ...mailArguments,
-  ], { env: environment, timeout: mailCommandTimeoutMs, maxBuffer: maxMailBytes })
-  return JSON.parse(stdout)
+function isRateLimitError(error) {
+  return rateLimitErrorPattern.test(String(error?.stderr || error?.message || ''))
 }
 
-async function searchMails({ accountAlias, startDay, endDay, environment }) {
+async function runMailCommand({ accountAlias, commandName, mailArguments, environment, retryBackoffMs = rateLimitBackoffMs }) {
+  const mailCommand = environment.GLISSA_MAIL_SEARCH_COMMAND || resolveRepositoryPath('scripts', 'gog-calendar.sh')
+  const commandArguments = [
+    '--account', accountAlias, '--readonly', '--enable-commands-exact', commandName, '--no-input', '--json', ...mailArguments,
+  ]
+  for (let attempt = 0; attempt <= retryBackoffMs.length; attempt += 1) {
+    try {
+      const { stdout } = await executeFile(mailCommand, commandArguments, { env: environment, timeout: mailCommandTimeoutMs, maxBuffer: maxMailBytes })
+      return JSON.parse(stdout)
+    } catch (error) {
+      if (attempt >= retryBackoffMs.length || !isRateLimitError(error)) throw error
+      await delay(retryBackoffMs[attempt])
+    }
+  }
+}
+
+async function searchMails({ accountAlias, startDay, endDay, environment, retryBackoffMs }) {
   const toEpochSeconds = (day) => Date.parse(`${day}T00:00:00Z`) / 1000
   const { messages } = await runMailCommand({
-    accountAlias, commandName: 'gmail.messages.search', environment,
+    accountAlias, commandName: 'gmail.messages.search', environment, retryBackoffMs,
     mailArguments: ['gmail', 'messages', 'search', `${orderMailQuery} after:${toEpochSeconds(startDay)} before:${toEpochSeconds(addDays(endDay, 1))}`, '--max', String(maxMailsPerSearch)],
   })
   const foundMails = messages ?? []
@@ -289,8 +304,8 @@ async function searchMails({ accountAlias, startDay, endDay, environment }) {
   if (foundMails.length < maxMailsPerSearch || dayCount === 0) return foundMails
   const middleDay = addDays(startDay, Math.floor(dayCount / 2))
   return [
-    ...await searchMails({ accountAlias, startDay: addDays(middleDay, 1), endDay, environment }),
-    ...await searchMails({ accountAlias, startDay, endDay: middleDay, environment }),
+    ...await searchMails({ accountAlias, startDay: addDays(middleDay, 1), endDay, environment, retryBackoffMs }),
+    ...await searchMails({ accountAlias, startDay, endDay: middleDay, environment, retryBackoffMs }),
   ]
 }
 
@@ -366,10 +381,10 @@ function parseOrderMail({ mailId, day: mailDay, subject, payload }) {
   return { mailId, messageId, day: mailDay, mailDay, isUsable: true, store: store.name, storeKind: store.kind, orderId, isRefund, total: toAmount(/order total:?\s*\$([\d,]+\.\d{2})/i.exec(mailText)?.[1]), items }
 }
 
-async function openMail({ accountAlias, id, subject, internalDateIso, timeZone, environment }) {
+async function openMail({ accountAlias, id, subject, internalDateIso, timeZone, environment, retryBackoffMs }) {
   const mailDay = getLocalDateAndMinutes(new Date(internalDateIso), timeZone).calendarDate
   try {
-    const { message } = await runMailCommand({ accountAlias, commandName: 'gmail.get', mailArguments: ['gmail', 'get', id, '--format', 'full'], environment })
+    const { message } = await runMailCommand({ accountAlias, commandName: 'gmail.get', mailArguments: ['gmail', 'get', id, '--format', 'full'], environment, retryBackoffMs })
     return parseOrderMail({ mailId: id, day: mailDay, subject, payload: message.payload })
   } catch (error) {
     if (error?.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw error
@@ -377,17 +392,24 @@ async function openMail({ accountAlias, id, subject, internalDateIso, timeZone, 
   }
 }
 
-async function readMailbox({ accountAlias, readThrough, heldMailIds, today, timeZone, environment }) {
+async function readMailbox({ accountAlias, readThrough, heldMailIds, today, timeZone, environment, retryBackoffMs }) {
   const startDay = readThrough ? addDays(readThrough, -overlapDays) : `${addMonths(today.slice(0, 7), -orderHistoryMonths)}-01`
   const lastDayOfRead = addDays(startDay, maxDaysPerRead)
   const endDay = lastDayOfRead < today ? lastDayOfRead : today
-  const foundMails = await searchMails({ accountAlias, startDay, endDay: endDay === today ? addDays(today, 1) : endDay, environment })
+  const foundMails = await searchMails({ accountAlias, startDay, endDay: endDay === today ? addDays(today, 1) : endDay, environment, retryBackoffMs })
   const unreadMails = foundMails
     .filter(({ id, subject }) => !heldMailIds.has(id) && readSubjects.some((subjectPattern) => subjectPattern.test(subject ?? '')))
     .toReversed()
   const orderMails = []
-  for (const mail of unreadMails.slice(0, maxMailsPerRead)) orderMails.push(await openMail({ ...mail, accountAlias, timeZone, environment }))
-  return { orderMails, readThrough: unreadMails.length > maxMailsPerRead ? orderMails.at(-1).mailDay : endDay }
+  for (const mail of unreadMails.slice(0, maxMailsPerRead)) {
+    try {
+      orderMails.push(await openMail({ ...mail, accountAlias, timeZone, environment, retryBackoffMs }))
+    } catch (error) {
+      logEvent('money', 'order_mail_failed', { account: accountAlias, reason: String(error?.stderr || error?.message || 'unknown').trim().slice(0, 200) })
+      return { orderMails, readThrough, hasFailed: true }
+    }
+  }
+  return { orderMails, readThrough: unreadMails.length > maxMailsPerRead ? orderMails.at(-1).mailDay : endDay, hasFailed: false }
 }
 
 export function createEmptyOrderMail() {
@@ -407,13 +429,13 @@ function listHeldMailIds(orderMails) {
   return heldMailIds
 }
 
-export async function readOrderMails({ environment, ledger, today, timeZone }) {
+export async function readOrderMails({ environment, ledger, today, timeZone, retryBackoffMs = rateLimitBackoffMs }) {
   const accountAliases = readGlissaConfig(resolveGlissaConfigFilePath(environment)).accounts.map(({ alias }) => alias)
   const heldMailIds = listHeldMailIds(ledger.orderMails)
   const mailboxReads = await Promise.all(accountAliases.map(async (accountAlias) => {
     const readThrough = ledger.mailboxes[accountAlias]?.readThrough ?? null
     try {
-      return { accountAlias, hasFailed: false, ...await readMailbox({ accountAlias, readThrough, heldMailIds, today, timeZone, environment }) }
+      return { accountAlias, ...await readMailbox({ accountAlias, readThrough, heldMailIds, today, timeZone, environment, retryBackoffMs }) }
     } catch (error) {
       logEvent('money', 'order_mail_failed', { account: accountAlias, reason: String(error?.stderr || error?.message || 'unknown').trim().slice(0, 200) })
       return { accountAlias, hasFailed: true, orderMails: [], readThrough }
