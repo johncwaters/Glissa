@@ -37,10 +37,9 @@ async function showUnitProperty(runCommand, unitName, propertyName, extraArgumen
   return propertyValue.trim()
 }
 
-// A Type=oneshot triggered unit never reaches active, so ActiveEnterTimestamp stays blank and only InactiveExitTimestamp dates its run.
-async function readTriggeredUnitRunMs(runCommand, triggeredUnitName, now) {
-  const inactiveExitTimestamp = await showUnitProperty(runCommand, triggeredUnitName, 'InactiveExitTimestamp', ['--timestamp=unix'])
-  const unixSecondsMatch = /^@(\d+)$/.exec(inactiveExitTimestamp)
+async function readUnitTimestampAgeMs(runCommand, unitName, propertyName, now) {
+  const timestampValue = await showUnitProperty(runCommand, unitName, propertyName, ['--timestamp=unix'])
+  const unixSecondsMatch = /^@(\d+)$/.exec(timestampValue)
   if (!unixSecondsMatch) return null
   return new Date(now).getTime() - Number(unixSecondsMatch[1]) * 1_000
 }
@@ -52,6 +51,13 @@ async function confirmStallAfterRereadingNextElapse(runCommand, timerUnitName, s
   return stallReason
 }
 
+async function isTimerRecentlyTriggered(runCommand, timerUnitName, now) {
+  const timerSubState = await showUnitProperty(runCommand, timerUnitName, 'SubState')
+  if (timerSubState !== 'running') return false
+  const timerRunningMs = await readUnitTimestampAgeMs(runCommand, timerUnitName, 'StateChangeTimestamp', now)
+  return timerRunningMs !== null && timerRunningMs <= maximumTriggeredUnitRunMs
+}
+
 async function describeTimerStall(runCommand, timerUnitName, now) {
   const nextElapse = await showUnitProperty(runCommand, timerUnitName, 'NextElapseUSecRealtime')
   if (nextElapse) return null
@@ -60,8 +66,11 @@ async function describeTimerStall(runCommand, timerUnitName, now) {
   const triggeredUnitState = await showUnitProperty(runCommand, triggeredUnitName, 'ActiveState')
   const timerState = await showUnitProperty(runCommand, timerUnitName, 'ActiveState')
   const stallPrefix = `${timerUnitName} has no next elapse (timer ${timerState}, ${triggeredUnitName} ${triggeredUnitState}`
-  if (!runningTriggeredUnitStates.has(triggeredUnitState)) return confirmStallAfterRereadingNextElapse(runCommand, timerUnitName, `${stallPrefix})`)
-  const triggeredUnitRunMs = await readTriggeredUnitRunMs(runCommand, triggeredUnitName, now)
+  if (!runningTriggeredUnitStates.has(triggeredUnitState)) {
+    if (await isTimerRecentlyTriggered(runCommand, timerUnitName, now)) return null
+    return confirmStallAfterRereadingNextElapse(runCommand, timerUnitName, `${stallPrefix})`)
+  }
+  const triggeredUnitRunMs = await readUnitTimestampAgeMs(runCommand, triggeredUnitName, 'InactiveExitTimestamp', now)
   if (triggeredUnitRunMs !== null && triggeredUnitRunMs <= maximumTriggeredUnitRunMs) return null
   const runDescription = triggeredUnitRunMs === null ? 'unknown' : `${Math.floor(triggeredUnitRunMs / 60_000)}m`
   return confirmStallAfterRereadingNextElapse(runCommand, timerUnitName, `${stallPrefix} for ${runDescription})`)

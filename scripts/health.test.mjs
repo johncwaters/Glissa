@@ -63,6 +63,8 @@ async function withHealthFixture(now, testFunction, { createSocket = true } = {}
 
 function stubSystemctlWithBlankNextElapse({
   timerActiveState = 'active',
+  timerSubState = 'elapsed',
+  timerStateChangeTimestamp = '@1812909480',
   triggeredUnitActiveState,
   triggeredUnitName = 'glissa-tasks.service',
   inactiveExitTimestamp = '@1812909480',
@@ -82,6 +84,11 @@ function stubSystemctlWithBlankNextElapse({
       return nextElapseOnLaterReads
     }
     if (propertyName === 'Unit') return `${triggeredUnitName}\n`
+    if (propertyName === 'SubState') return `${timerSubState}\n`
+    if (propertyName === 'StateChangeTimestamp') {
+      assert.ok(commandArguments.includes('--timestamp=unix'))
+      return `${timerStateChangeTimestamp}\n`
+    }
     if (propertyName === 'InactiveExitTimestamp') {
       assert.ok(commandArguments.includes('--timestamp=unix'))
       return `${inactiveExitTimestamp}\n`
@@ -347,6 +354,28 @@ test('health passes when a timer regains its next elapse while the triggered uni
       nextElapseOnLaterReads: 'Sun 2027-06-13 20:17:00 CDT\n',
     })
     assert.deepEqual(await checkHealth({ ...healthInput, runCommand }), [])
+  })
+})
+
+test('health allows a timer that just entered running while its triggered unit is still inactive and fails once past five minutes', async () => {
+  const now = new Date('2027-06-13T18:00:00.000Z')
+  await withHealthFixture(now, async (healthInput) => {
+    const recentlyTriggered = stubSystemctlWithBlankNextElapse({
+      timerSubState: 'running',
+      timerStateChangeTimestamp: '@1812909599',
+      triggeredUnitActiveState: 'inactive',
+    })
+    assert.deepEqual(await checkHealth({ ...healthInput, runCommand: recentlyTriggered }), [])
+
+    const stuckInRunning = stubSystemctlWithBlankNextElapse({
+      timerSubState: 'running',
+      timerStateChangeTimestamp: '@1812908400',
+      triggeredUnitActiveState: 'inactive',
+    })
+    assert.deepEqual(
+      await checkHealth({ ...healthInput, runCommand: stuckInRunning }),
+      ['glissa-tasks.timer has no next elapse (timer active, glissa-tasks.service inactive)'],
+    )
   })
 })
 
