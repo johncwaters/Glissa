@@ -93,7 +93,12 @@ function isDreamChatToken(rawToken, configuredChatDirectories) {
   if (!rawToken) return false;
   const normalizedToken = rawToken.includes('/') ? path.posix.normalize(rawToken) : rawToken;
   if (/(?:^|\/)context\/chat(?:\/|$)/.test(normalizedToken)) return true;
-  if (/(?:^|\/)context\/[^/\s]*[*?[]/.test(normalizedToken)) return true;
+  const memoryContextIndex = normalizedToken.lastIndexOf('memory/context/');
+  const isSafeMemoryContextGlob = !/[{},$`]/.test(rawToken)
+    && !/(?:^|\/)\.\.(?:\/|$)/.test(rawToken)
+    && /^(?:\/?(?:[^/*?[\]{},$`\s]+\/)*)memory\/context\/[^/\s{},$`]+$/.test(normalizedToken)
+    && (memoryContextIndex <= 0 || !/(?:^|\/)context\//.test(normalizedToken.slice(0, memoryContextIndex)));
+  if (/(?:^|\/)context\/[^/\s]*[*?[]/.test(normalizedToken) && !isSafeMemoryContextGlob) return true;
   return configuredChatDirectories.some((chatDirectory) => normalizedToken === chatDirectory || normalizedToken.startsWith(`${chatDirectory}/`));
 }
 
