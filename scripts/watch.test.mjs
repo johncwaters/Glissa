@@ -58,11 +58,50 @@ test('advance changes only the named account', async () => {
   })
 })
 
+test('advance accepts an ISO-8601 timestamp with a UTC offset and stores canonical UTC', async () => {
+  await withTemporaryWatchState(async (watchStateFilePath) => {
+    const advanceResult = await runWatch(watchStateFilePath, ['advance', '--stdin'], JSON.stringify({ account: 'personal-1', checkedAt: '2026-12-29T03:04:33-07:00' }))
+    assert.equal(advanceResult.exitCode, 0)
+    const watchState = await readJsonFile(watchStateFilePath)
+    assert.equal(watchState.accounts['personal-1'].checkedAt, '2026-12-29T10:04:33.000Z')
+  })
+})
+
+test('flight-told normalizes UTC-offset detectedAt before comparing against canonical pending changes', async () => {
+  await withTemporaryWatchState(async (watchStateFilePath) => {
+    await mkdir(join(watchStateFilePath, '..'), { recursive: true })
+    await writeFile(watchStateFilePath, JSON.stringify({
+      accounts: {},
+      pendingFlightChanges: [{
+        flight: 'DAL1234',
+        departsAt: '2026-12-29T14:00:00-07:00',
+        detectedAt: '2026-12-29T10:04:33.000Z',
+        changes: ['cancelled'],
+      }],
+    }))
+    const earlierInstantWithPositiveOffset = await runWatch(
+      watchStateFilePath,
+      ['flight-told', '--stdin'],
+      JSON.stringify({ flight: 'DAL1234', departsAt: '2026-12-29T14:00:00-07:00', detectedAt: '2026-12-29T12:00:00+05:00' }),
+    )
+    assert.equal(earlierInstantWithPositiveOffset.exitCode, addUsageExitCode)
+    const matchingInstantWithNegativeOffset = await runWatch(
+      watchStateFilePath,
+      ['flight-told', '--stdin'],
+      JSON.stringify({ flight: 'DAL1234', departsAt: '2026-12-29T14:00:00-07:00', detectedAt: '2026-12-29T03:04:33-07:00' }),
+    )
+    assert.equal(matchingInstantWithNegativeOffset.exitCode, 0)
+    assert.deepEqual(await readJsonFile(watchStateFilePath), { accounts: {} })
+  })
+})
+
 test('advance rejects an invalid timestamp and missing account as usage errors', async () => {
   await withTemporaryWatchState(async (watchStateFilePath) => {
     const badTimestamp = await runWatch(watchStateFilePath, ['advance', '--stdin'], JSON.stringify({ account: 'first@example.com', checkedAt: 'not-a-date' }))
+    const noZoneTimestamp = await runWatch(watchStateFilePath, ['advance', '--stdin'], JSON.stringify({ account: 'first@example.com', checkedAt: '2026-12-29T03:04:33' }))
     const missingAccount = await runWatch(watchStateFilePath, ['advance', '--stdin'], JSON.stringify({ checkedAt: '2026-09-10T11:00:00.000Z' }))
     assert.equal(badTimestamp.exitCode, addUsageExitCode)
+    assert.equal(noZoneTimestamp.exitCode, addUsageExitCode)
     assert.equal(missingAccount.exitCode, addUsageExitCode)
   })
 })

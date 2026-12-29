@@ -28,10 +28,17 @@ export function getWatchStateFilePath(environment = process.env) {
   return environment.GLISSA_WATCH_STATE_FILE || resolveDataPath(environment, 'context/watch-state.json')
 }
 
+const isoTimestampPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/
+
+function normalizeIsoTimestamp(timestamp) {
+  if (typeof timestamp !== 'string' || !isoTimestampPattern.test(timestamp)) return null
+  const timestampMs = Date.parse(timestamp)
+  if (Number.isNaN(timestampMs)) return null
+  return new Date(timestampMs).toISOString()
+}
+
 function isValidIsoTimestamp(timestamp) {
-  if (typeof timestamp !== 'string') return false
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(timestamp)) return false
-  return !Number.isNaN(new Date(timestamp).getTime())
+  return normalizeIsoTimestamp(timestamp) !== null
 }
 
 const flightDesignatorPattern = /^[A-Z0-9]{2,3}\d{1,4}$/
@@ -144,8 +151,11 @@ async function showCursor(argumentsToParse, watchStateFilePath, now, writeOutput
 }
 
 function readAdvanceInput(watchInput) {
-  if (Object.keys(watchInput).length !== 2 || typeof watchInput.account !== 'string' || !watchInput.account || !isValidIsoTimestamp(watchInput.checkedAt)) throw new WatchUsageError('advance requires account and checkedAt')
-  return watchInput
+  const checkedAt = normalizeIsoTimestamp(watchInput.checkedAt)
+  if (Object.keys(watchInput).length !== 2 || typeof watchInput.account !== 'string' || !watchInput.account || checkedAt === null) {
+    throw new WatchUsageError('advance requires account and an ISO-8601 checkedAt timestamp with Z or UTC offset')
+  }
+  return { account: watchInput.account, checkedAt }
 }
 
 async function advanceCursor(argumentsToParse, watchStateFilePath, readStandardInput) {
@@ -184,8 +194,11 @@ async function showFlightChanges(argumentsToParse, watchStateFilePath, writeOutp
 }
 
 function readFlightToldInput(watchInput) {
-  if (Object.keys(watchInput).length !== 3 || typeof watchInput.flight !== 'string' || typeof watchInput.departsAt !== 'string' || !isValidIsoTimestamp(watchInput.detectedAt)) throw new WatchUsageError('flight-told requires flight, departsAt, and detectedAt as flight-changes printed them')
-  return watchInput
+  const detectedAt = normalizeIsoTimestamp(watchInput.detectedAt)
+  if (Object.keys(watchInput).length !== 3 || typeof watchInput.flight !== 'string' || typeof watchInput.departsAt !== 'string' || detectedAt === null) {
+    throw new WatchUsageError('flight-told requires flight, departsAt, and detectedAt as flight-changes printed them')
+  }
+  return { flight: watchInput.flight, departsAt: watchInput.departsAt, detectedAt }
 }
 
 async function settleToldFlightChanges(argumentsToParse, watchStateFilePath, readStandardInput) {
