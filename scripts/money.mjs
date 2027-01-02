@@ -13,7 +13,7 @@ import { resolveOperatorTimeZone } from './operator-time-zone.mjs'
 import { alignBudgetRecords, describeGroceries, reconcileGroceryReceipts } from './groceries.mjs'
 import { addOrderMails, createEmptyOrderMail, describeOrderMail, dropMailReadByOlderParser, readOrderMails } from './order-mail.mjs'
 import { getProfileDirectory } from './profile.mjs'
-import { describeSimilarPurchases, describeStaples } from './purchases.mjs'
+import { describeSimilarPurchases, describeStaples, listProductLabels } from './purchases.mjs'
 import { describeRepeatingCharges } from './repeating-charges.mjs'
 import { readServeState, resolveServeStateFilePath } from './serve.mjs'
 import { connectToWallet, readWalletAccounts, readWalletRecords, requireSyncedWallet } from './wallet-client.mjs'
@@ -28,7 +28,7 @@ const checkWindow = { startMinutes: 8 * 60, endMinutes: 21 * 60 }
 const maxListedTransfers = 15
 const cashAccountTypes = new Set(['CurrentAccount', 'SavingAccount', 'Cash', 'General'])
 const kindNames = Object.keys(listNameByKind).join('|')
-const usageText = `Usage: money.mjs sync | report | plan [--extra <amount>] [--order rate|balance] | set <${kindNames}> --file <path> | remove <${kindNames}> <name>`
+const usageText = `Usage: money.mjs sync | report | products | plan [--extra <amount>] [--order rate|balance] | set <${kindNames}> --file <path> | remove <${kindNames}> <name>`
 const insideSandboxText = 'money.mjs read nothing: run glissa script money.mjs <command> as its own Bash command, with no cd, pipe, redirect, or other command beside it except another money command, because only that form runs outside the sandbox that hides the money file.'
 
 function createEmptyLedger() {
@@ -409,6 +409,9 @@ const runByCommandName = {
     await syncOrderMail({ environment, now })
     const ledger = await syncMoney({ environment, now, openWallet })
     return `Read ${ledger.accounts.length} accounts from Wallet.`
+  },
+  async products({ environment }) {
+    return JSON.stringify(listProductLabels(await readMoneyLedger(environment)))
   },
   async report({ environment, today }) {
     return createReport(await readMoneyLedger(environment), environment, today)

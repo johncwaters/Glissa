@@ -32,15 +32,16 @@ function findEarliestDay(rows) {
   return earliestDay
 }
 
-function listOrderPurchases(mailsOfOneOrder) {
+function listOrderPurchases(mailsOfOneOrder, productKey = toMatchText) {
   const boughtMails = mailsOfOneOrder.filter(({ isRefund }) => !isRefund)
   const refundedItems = mailsOfOneOrder.filter(({ isRefund }) => isRefund).flatMap(({ items }) => items)
+  const refundsByName = Map.groupBy(refundedItems, ({ name }) => productKey(name))
   const day = findEarliestDay(boughtMails)
-  const itemsByName = Map.groupBy(boughtMails.flatMap(({ mailId, items }) => items.map((item) => ({ ...item, mailId }))), ({ name }) => toMatchText(name))
+  const itemsByName = Map.groupBy(boughtMails.flatMap(({ mailId, items }) => items.map((item) => ({ ...item, mailId }))), ({ name }) => productKey(name))
   return [...itemsByName].map(([name, items]) => {
     const quantityByMail = [...Map.groupBy(items, ({ mailId }) => mailId).values()].map(sumQuantity)
-    const refundedQuantity = sumQuantity(refundedItems.filter((item) => toMatchText(item.name) === name))
-    return { name, day, quantity: Math.max(...quantityByMail) - refundedQuantity, price: items.find(({ price }) => price !== null)?.price ?? null }
+    const refundedQuantity = sumQuantity(refundsByName.get(name) ?? [])
+    return { name, label: items[0].name, day, quantity: Math.max(...quantityByMail) - refundedQuantity, price: items.find(({ price }) => price !== null)?.price ?? null }
   })
 }
 
@@ -71,8 +72,16 @@ function listPurchases(ledger) {
   const statedPurchases = ledger.purchases
     .filter((purchase) => !isAlreadyInMail(purchase))
     .flatMap(({ day, items }) => items.map(({ name, quantity, price = null }) => ({ name: toMatchText(name), day, quantity, price })))
-  return [...groupMailsByOrder(ledger).flatMap(listOrderPurchases).filter(({ quantity }) => quantity > 0), ...statedPurchases]
+  return [...groupMailsByOrder(ledger).flatMap((order) => listOrderPurchases(order)).filter(({ quantity }) => quantity > 0), ...statedPurchases]
     .filter(({ name }) => name !== missingItemMatchText)
+}
+
+export function listProductLabels(ledger) {
+  const orders = groupMailsByOrder(ledger).flatMap((order) => listOrderPurchases(order, (name) => name.toLowerCase()))
+  const stated = ledger.purchases.flatMap(({ items }) => items)
+  return [...new Set([...orders, ...stated]
+    .filter(({ name, quantity }) => quantity > 0 && toMatchText(name) !== missingItemMatchText)
+    .map(({ label, name }) => label ?? name))]
 }
 
 function countUnmatchedRefunds(ledger) {

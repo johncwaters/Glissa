@@ -118,6 +118,7 @@ test('cash flow leaves out card payments and loan money, nets refunds, and never
     assert.match(await runMail(['report']), /Groceries 2026-12-21 to 2026-12-27: spent \$210\.00 of \$240\.00, left \$30\.00, 5 days after 2026-12-22, near\nGroceries 2026-12-14 to 2026-12-20: spent \$130\.00 of \$240\.00, left \$110\.00/)
     await writeFile(join(stateDirectory, 'mails.json'), JSON.stringify([receiptA, receiptB]))
     assert.equal(await isMoneyMessageDue({ environment: mailEnv, now: new Date('2026-12-22T19:00:00Z'), openWallet: createFakeWallet(groceryWallet) }), true)
+    assert.deepEqual(JSON.parse(await runMail(['products'])).sort(), ['Acme Apples', 'Acme Foil', 'Acme Pasta', 'Acme Shampoo'])
     const pendingReport = await runMail(['report'], { now: new Date('2026-12-22T19:00:00Z') })
     assert.match(pendingReport, /Due now\nbudget over: Groceries from 2026-12-21\n/)
     assert.match(pendingReport, /Groceries 2026-12-21 to 2026-12-27: spent \$415\.00 of \$240\.00, left -\$175\.00, 5 days after 2026-12-22, over \(includes \$205\.00 in 1 receipt not in Wallet yet\)/)
